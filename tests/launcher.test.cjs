@@ -88,6 +88,13 @@ test('script apagado da cópia local vem do commit, roda na mesma pasta e a cóp
   assert.equal(calls.spawned[0].file,written.file);assert.deepEqual(calls.removed,[written.file]);
 });
 
+test('cópia temporária presa pelo Windows (EPERM) não transforma um início bem-sucedido em falha',()=>{
+  const {deps:d,calls}=deps({present:false});
+  d.remove=()=>{throw Object.assign(new Error('EPERM: operation not permitted, unlink'),{code:'EPERM'});};
+  assert.equal(runScript('start-central.ps1',[],d),0);
+  assert.match(calls.logged[0],/Aviso: cópia temporária não removida \(EPERM\)/);
+});
+
 test('falha do PowerShell ou do commit vira código 1 com mensagem, e a cópia temporária não fica para trás',()=>{
   const spawnFailure=deps({present:false,error:new Error('powershell.exe não encontrado')});
   assert.equal(runScript('start-central.ps1',[],spawnFailure.deps),1);

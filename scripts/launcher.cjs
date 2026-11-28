@@ -19,7 +19,7 @@ function readScriptFromGit(file,git=args=>execFileSync('git',args,{cwd:root,wind
 }
 
 function runScript(name,args=[],deps={}) {
-  const {exists=fs.existsSync,gitShow=readScriptFromGit,write=(file,text)=>fs.writeFileSync(file,text,{flag:'wx'}),remove=file=>fs.rmSync(file,{force:true}),spawn=(file,rest)=>spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',file,...rest],{cwd:root,stdio:'inherit'}),log=console.error,folder=__dirname}=deps;
+  const {exists=fs.existsSync,gitShow=readScriptFromGit,write=(file,text)=>fs.writeFileSync(file,text,{flag:'wx'}),remove=file=>fs.rmSync(file,{force:true,maxRetries:10,retryDelay:200}),spawn=(file,rest)=>spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',file,...rest],{cwd:root,stdio:'inherit'}),log=console.error,folder=__dirname}=deps;
   let script=path.join(folder,name),temporary;
   try {
     if(!exists(script)) {
@@ -34,7 +34,12 @@ function runScript(name,args=[],deps={}) {
     log('Falha ao executar '+name+': '+error.message);
     return 1;
   } finally {
-    if(temporary) remove(temporary);
+    // O antivírus pode segurar a cópia recém-executada por alguns instantes (EPERM). A limpeza nunca derruba um início
+    // que já deu certo: a cópia oculta que sobrar é inofensiva e não interfere nos próximos inícios.
+    if(temporary) {
+      try {remove(temporary);}
+      catch(error) {log('Aviso: cópia temporária não removida ('+error.code+'): '+temporary);}
+    }
   }
 }
 module.exports={readScriptFromGit,runScript};
