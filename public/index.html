@@ -439,6 +439,14 @@
       <div class="field"><span>Fotos (até 5 · PNG, JPG ou WEBP até 3 MB)</span><div><button id="product-add-photo" class="button secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Adicionar fotos</button><input id="product-images" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden></div><div id="product-photos" class="photo-list"></div></div>
       <p id="product-error" class="form-error" role="status"></p><button class="button primary full" type="submit">Salvar</button></form></dialog>
 
+  <dialog id="stock-dialog" aria-labelledby="stock-title"><div class="dialog-heading"><div><p class="eyebrow">ESTOQUE</p><h2 id="stock-title">Item</h2></div><button type="button" class="icon-button" data-close="stock-dialog" aria-label="Fechar estoque">×</button></div>
+    <p id="stock-summary" class="muted" role="status"></p>
+    <form id="stock-form" class="form-grid"><div class="field-row three"><label class="field">Quantidade<input id="stock-quantity" inputmode="numeric" value="1" required></label><label class="field">Segurar por (min)<input id="stock-minutes" inputmode="numeric" value="30"></label><label class="field">Para quem<input id="stock-note" maxlength="200" placeholder="Opcional"></label></div>
+      <p class="muted">A reserva segura as unidades e ninguém mais consegue vendê-las. Se a venda não for confirmada no prazo, elas voltam ao estoque sozinhas.</p>
+      <p id="stock-error" class="form-error" role="status"></p>
+      <div class="form-actions"><button id="stock-reserve" class="button primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Reservar</button><button id="stock-sell" class="button secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Vender agora</button></div></form>
+    <h3 class="stock-heading">Reservas ativas</h3><div id="stock-reservations" class="stock-reservations"></div></dialog>
+
   <dialog id="import-dialog" class="wide" aria-labelledby="import-title"><div class="dialog-heading"><div><p class="eyebrow">IMPORTAR COM IA</p><h2 id="import-title">Produtos da base de conhecimento</h2></div><button type="button" class="icon-button" data-close="import-dialog" aria-label="Fechar importação">×</button></div>
     <p class="muted">A IA lê os documentos escolhidos e propõe uma lista. Nada é salvo até você confirmar. Os textos são enviados ao provedor de IA configurado.</p>
     <div id="import-docs" class="import-docs"></div><div class="form-actions"><button id="import-run" class="button primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>Analisar com IA</button><span id="import-status" class="muted" role="status"></span></div>

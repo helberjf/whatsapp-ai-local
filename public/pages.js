@@ -221,13 +221,18 @@
       body.append(price);
       const tags=el('div','tag-row');
       if(product.freeShipping) tags.append(badge('Frete grátis','ship'));
-      if(product.stock!==null) tags.append(badge(product.stock>0?`Estoque: ${product.stock}`:'Esgotado',product.stock>0?'stock':'out'));
+      if(product.stock!==null) {
+        const available=product.available ?? product.stock;
+        tags.append(badge(available>0?`Disponível: ${available}`:'Esgotado',available>0?'stock':'out'));
+        if(product.reserved) tags.append(badge(`Reservado: ${product.reserved}`,'stock'));
+      }
       if(product.warranty) tags.append(badge('Garantia '+product.warranty,'stock'));
       if(tags.children.length) body.append(tags);
       if(product.sku) body.append(el('small','muted','Cód. '+product.sku));
       if(product.description) body.append(el('p','product-description',product.description));
       const actions=el('div','product-actions');
       actions.append(textButton('Usar na conversa','button primary',()=>useProduct(product),'send'),iconButton('copy','Copiar mensagem',async()=>{await navigator.clipboard.writeText(product.message);notice('Mensagem copiada.',true);}),iconButton('edit','Editar',()=>openProduct(product)),iconButton('trash','Excluir',()=>removeProduct(product)));
+      if(product.stock!==null) actions.insertBefore(iconButton('lock','Reservar ou vender',()=>openStock(product)),actions.children[2]);
       card.append(photo,body,actions);fragment.append(card);
     }
     if(!list.length) fragment.append(empty(products.length?'Nenhum item corresponde aos filtros.':'Nenhum item ainda. Cadastre um ou importe da base de conhecimento com IA.'));
@@ -289,6 +294,42 @@
       $('product-dialog').close();await refreshProducts();notice('Item salvo.',true);
     } catch(error) {$('product-error').textContent=error.message;}finally {button.disabled=false;}
   });
+  // ---------- Estoque: reserva e venda ----------
+  // O servidor confere e desconta numa só operação; aqui só mostramos o resultado e a recusa quando faltar estoque.
+  let stockProduct=null;
+  function renderStockSummary() {
+    const product=products.find(item=>item.id===stockProduct?.id) || stockProduct;
+    $('stock-title').textContent=product.name;
+    $('stock-summary').textContent=`Em estoque: ${product.stock} · Reservado: ${product.reserved || 0} · Disponível para venda: ${product.available ?? product.stock}`;
+  }
+  async function renderStockReservations() {
+    const {reservations}=await api('/products/reservations'),fragment=document.createDocumentFragment();
+    for(const item of reservations.filter(entry=>entry.productId===stockProduct.id)) {
+      const row=el('div','stock-reservation'),info=el('div');
+      info.append(el('strong','',`${item.quantity} un.${item.note?' · '+item.note:''}`),el('small','muted',' até '+new Date(item.expiresAt).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})));
+      row.append(info,textButton('Confirmar venda','button primary',async()=>{await api('/products/reservations/confirm?id='+item.id,'POST');await afterStockChange('Venda confirmada e estoque descontado.');},'check'),textButton('Liberar','button secondary',async()=>{await api('/products/reservations?id='+item.id,'DELETE');await afterStockChange('Reserva liberada.');}));
+      fragment.append(row);
+    }
+    if(!fragment.children.length) fragment.append(empty('Nenhuma reserva ativa para este item.'));
+    $('stock-reservations').replaceChildren(fragment);
+  }
+  async function afterStockChange(message) {$('stock-error').textContent='';await refreshProducts();renderStockSummary();await renderStockReservations();notice(message,true);}
+  async function openStock(product) {
+    stockProduct=product;$('stock-error').textContent='';$('stock-quantity').value='1';$('stock-note').value='';
+    renderStockSummary();$('stock-reservations').replaceChildren();$('stock-dialog').showModal();await renderStockReservations();
+  }
+  async function stockAction(kind) {
+    $('stock-error').textContent='';const buttons=[$('stock-reserve'),$('stock-sell')];buttons.forEach(button=>{button.disabled=true;});
+    try {
+      const quantity=$('stock-quantity').value.trim();
+      if(kind==='reserve') {await api('/products/reservations','POST',{productId:stockProduct.id,quantity,minutes:$('stock-minutes').value.trim(),note:$('stock-note').value});$('stock-note').value='';await afterStockChange('Unidades reservadas.');}
+      else {await api('/products/sell','POST',{productId:stockProduct.id,quantity});await afterStockChange('Venda registrada e estoque descontado.');}
+    } catch(error) {$('stock-error').textContent=error.message;await refreshProducts().catch(()=>{});renderStockSummary();}
+    finally {buttons.forEach(button=>{button.disabled=false;});}
+  }
+  $('stock-form').addEventListener('submit',event=>{event.preventDefault();stockAction('reserve');});
+  $('stock-sell').addEventListener('click',()=>stockAction('sell'));
+
   async function removeProduct(product) {
     if(!confirm(`Excluir "${product.name}"?`)) return;
     await api('/products?id='+product.id,'DELETE');await refreshProducts();notice('Item excluído.',true);

@@ -120,3 +120,5 @@ select option:checked{color:#fff;background:#176b56}
 .metric-icon{width:28px;height:28px;border-radius:8px}
 .metric-icon .icon{width:18px;height:18px}
 @media(max-width:900px){.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.stock-reservations{display:flex;flex-direction:column;gap:8px;margin-top:8px}.stock-reservation{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line,#223b4c);border-radius:8px}.stock-reservation>div{flex:1;min-width:140px}
+.stock-heading{margin:20px 0 4px;font-size:14px}
