@@ -37,8 +37,8 @@ test('qualificação, agenda, Pix e contrato ficam salvos e o código de teste �
   await page.getByLabel('O que será agendado').fill('uma reunião de apresentação');
   await page.getByLabel('Duração').selectOption('60');
   // Lembrete: 1 hora antes já vem marcado; aqui também 1 dia antes.
-  await expect(page.getByLabel('1 hora antes')).toBeChecked();await expect(page.getByLabel('1 dia antes')).not.toBeChecked();
-  await page.getByLabel('1 dia antes').check();
+  await expect(page.getByLabel('1 hora antes',{exact:true})).toBeChecked();await expect(page.getByLabel('1 dia antes',{exact:true})).not.toBeChecked();
+  await page.getByLabel('1 dia antes',{exact:true}).check();
   await page.getByLabel('Instruções enviadas na confirmação (opcional)').fill('A reunião será por vídeo.');
   await page.getByLabel('Deixar a IA enviar o Pix').check();
   await fillPix(page);
@@ -56,11 +56,20 @@ test('qualificação, agenda, Pix e contrato ficam salvos e o código de teste �
   await expect(page.getByLabel('Deixar a IA agendar')).toBeChecked();
   await expect(page.getByLabel('O que será agendado')).toHaveValue('uma reunião de apresentação');
   await expect(page.getByLabel('Duração')).toHaveValue('60');
-  await expect(page.getByLabel('1 dia antes')).toBeChecked();await expect(page.getByLabel('1 hora antes')).toBeChecked();await expect(page.getByLabel('15 minutos antes')).not.toBeChecked();
+  await expect(page.getByLabel('1 dia antes',{exact:true})).toBeChecked();await expect(page.getByLabel('1 hora antes',{exact:true})).toBeChecked();await expect(page.getByLabel('15 minutos antes',{exact:true})).not.toBeChecked();
   await expect(page.getByLabel('Chave Pix')).toHaveValue('vendas@exemplo.com');
   await expect(page.getByLabel('Deixar a IA enviar o contrato')).toBeChecked();
   await expect(page.locator('#sales-contract-current')).toContainText('contrato.pdf');
   await expect(page.locator('#sales-appointments')).toContainText('Nenhum compromisso marcado.');
+  // Grupo de agenda do dono: 1 hora e 30 minutos antes vêm marcados; o cliente recebe só 1 hora antes.
+  await expect(page.getByLabel('Avisar no grupo 1 hora antes')).toBeChecked();await expect(page.getByLabel('Avisar no grupo 30 minutos antes')).toBeChecked();await expect(page.getByLabel('30 minutos antes',{exact:true})).not.toBeChecked();
+  await expect(page.getByLabel('Grupo de agenda (avisos para você)')).toHaveValue('');
+  // Follow-up automático começa desligado e salva o intervalo.
+  await expect(page.getByLabel('Retomar conversas sem resposta automaticamente')).not.toBeChecked();
+  await page.getByLabel('Retomar conversas sem resposta automaticamente').check();await page.getByLabel('Esperar sem resposta (horas)').fill('48');
+  await page.getByRole('button',{name:'Salvar follow-up'}).click();await expect(page.locator('#followup-status')).toHaveText('Follow-up salvo.');
+  await page.reload();await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await expect(page.getByLabel('Retomar conversas sem resposta automaticamente')).toBeChecked();await expect(page.getByLabel('Esperar sem resposta (horas)')).toHaveValue('48');
 });
 
 test('atendente envia o Pix para a conversa aberta, com confirmação',async({page,demo})=>{

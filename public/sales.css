@@ -17,3 +17,4 @@
 @media(max-width:900px){.sales-grid{grid-template-columns:1fr}}
 .sales-reminders{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0 12px}
 .sales-reminders .check{margin:0;font-size:12px}
+.sales-book-notify{align-self:end;margin-bottom:10px;font-size:12px}

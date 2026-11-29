@@ -23,6 +23,7 @@ const {createAiWatchdog}=require('./lib/ai-watchdog.cjs');
 const {createSpeechEngines}=require('./lib/speech.cjs');
 const {createVoiceFlow}=require('./lib/voice-flow.cjs');
 const {createSalesService}=require('./lib/sales.cjs');
+const {createFollowUpService}=require('./lib/followup.cjs');
 const {createMessagingRoutes,optionalSendFlag}=require('./lib/messaging-routes.cjs');
 const {pruneState}=require('./lib/housekeeping.cjs');
 const {createEvolutionEvents}=require('./lib/evolution-events.cjs');
@@ -141,6 +142,8 @@ function createWhatsAppServer(options={}) {
     const voice=createVoiceFlow({store,client,transcriptions,speech,credentials,now});
     // Vendas com IA: qualificação de leads, agenda, Pix e contrato. A IA pede, a central confere e executa.
     const sales=createSalesService({store,client,products:extra.services.products,now});
+    // Follow-up automático: retoma conversas em que o cliente parou de responder (começa desligado).
+    const followUp=createFollowUpService({store,client,now});
     const assistant=createAssistantService({sales,humanizer,store,client,ai:extra.services.ai,retrieve:extra.services.retrieve,reliability:extra.services.reliability,catalogText:extra.services.catalogText,now,intervalMs:options.assistantIntervalMs,voice});
     const avatars=createAvatarService({profileLoader:client.profile,fetchImpl:options.avatarFetchImpl});
     const crm=createCrmService({store}),automation=createAutomationService({store,client,humanizer}),groupPresentation=createGroupPresentation({store});
@@ -180,7 +183,7 @@ function createWhatsAppServer(options={}) {
       if(stopped) return Promise.resolve();
       if(replyTick) {pollAgain=true;return replyTick;}
       lastPoll=Date.now();
-      replyTick=(async()=>{await voice.tick();await triggers.tick({wait:false});await automation.tick({wait:false});await assistant.tick({wait:false});await team.tick();await sales.tick();})().catch(()=>{}).finally(()=>{replyTick=null;if(pollAgain) {pollAgain=false;pollReplies();}});
+      replyTick=(async()=>{await voice.tick();await triggers.tick({wait:false});await automation.tick({wait:false});await assistant.tick({wait:false});await team.tick();await sales.tick();await followUp.tick();})().catch(()=>{}).finally(()=>{replyTick=null;if(pollAgain) {pollAgain=false;pollReplies();}});
       return replyTick;
     };
     // Com eventos chegando, a consulta periódica vira reserva (a cada 15 s); cada mensagem nova dispara o ciclo na hora.
@@ -198,8 +201,8 @@ function createWhatsAppServer(options={}) {
     };
     const stop=()=>{stopped=true;clearTimeout(eventTimer);events?.stop();voice.stop();team.stop();triggers.stop();automation.stop();scheduler.stop();assistant.stop();};
     // Ao fechar, espera o ciclo em andamento e as transcrições: nada grava depois que o PostgreSQL fecha.
-    const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),assistant.idle(),sales.idle(),transcriptions.idle()]);};
-    return {account,client,store,rules,transcriptions,voice,assistant,sales,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
+    const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),assistant.idle(),sales.idle(),followUp.idle(),transcriptions.idle()]);};
+    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
   }
   const runtimes=new Map(accounts.list().map(account=>[account.id,createAccountRuntime(account)]));
   async function accountList() {
@@ -264,7 +267,7 @@ function createWhatsAppServer(options={}) {
       // A conta vem do cabeçalho X-WhatsApp-Account; sem ele, vale a primeira conta (a original).
       const chosen=req.headers['x-whatsapp-account'],runtime=runtimes.get(chosen===undefined?accounts.fallback().id:chosen);
       if(!runtime) return json(res,404,{error:'Conta não encontrada. Recarregue a página.'});
-      const {account,client,store,rules,transcriptions,assistant,sales,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging}=runtime;
+      const {account,client,store,rules,transcriptions,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging}=runtime;
       res.setHeader('X-WhatsApp-Account',account.id);
       if(route==='/api/prospection/drafts') return json(res,200,await prospectionDrafts({account,config:options.config,method:req.method,input:req.method==='PATCH'?await readBody(req):undefined,fetchImpl:options.prospectionFetch}));
       if(route==='/api/accounts' && req.method==='GET') return json(res,200,await accountList());
@@ -450,7 +453,7 @@ function createWhatsAppServer(options={}) {
         const media=await client.media(jid,id);if(typeof media.base64!=='string') throw new ApiError('Mídia indisponível. Abra a mensagem no celular.');
         return json(res,200,{base64:media.base64,mimeType:media.mimetype || 'application/octet-stream',fileName:media.fileName || 'anexo'});
       }
-      const handled=(await team.handle(req,route,url,readBody)) || (await messaging(req,route,url,readBody)) || (await extra(req,route,url,readBody,{rules})) || (await assistant.handle(req,route,url,readBody)) || (await sales.handle(req,route,url,readBody));if(handled) return json(res,handled.status,handled.body);
+      const handled=(await team.handle(req,route,url,readBody)) || (await messaging(req,route,url,readBody)) || (await extra(req,route,url,readBody,{rules})) || (await assistant.handle(req,route,url,readBody)) || (await sales.handle(req,route,url,readBody)) || (await followUp.handle(req,route,url,readBody));if(handled) return json(res,handled.status,handled.body);
       return json(res,404,{error:'Endereço não encontrado.'});
     } catch(error) {if(!error.status) console.error('Falha local:',error.code || error.name);return json(res,error.status || 500,{error:error.status?error.message:'Não foi possível acessar os dados locais. Consulte data/server.err.log.'});}
   });

@@ -162,3 +162,49 @@ test('em rascunho a IA não executa ações e, com vendas desligadas, marcaçõe
   const off=await assistantFixture(t,'Olá! Como posso ajudar?\n[[CONTRATO]]');await off.assistant.tick();
   assert.deepEqual(off.sent.map(item=>item.text),['Olá! Como posso ajudar?']);assert.doesNotMatch(off.systems[0],/Ferramentas de venda/);
 });
+
+// ---------- Grupo de agenda do dono e agendamento manual ----------
+const group='120363000000000001@g.us';
+test('dono recebe no grupo de agenda o novo agendamento e lembretes 1 hora e 30 minutos antes; cliente só 1 hora antes',async t=>{
+  const f=await fixture(t);
+  await assert.rejects(f.sales.save({agenda:{ownerGroup:'5511999990000@s.whatsapp.net'}}),error=>error.status===422);
+  const saved=await f.sales.save({agenda:{enabled:true,slotMinutes:60,ownerGroup:group}});
+  assert.deepEqual([saved.agenda.reminders,saved.agenda.ownerReminders],[[60],[60,30]]);
+  await f.sales.execute(jid,(await f.sales.plan(jid,[{kind:'agendar',value:'2026-11-17 14:00'}])).steps,{name:'Ana'});
+  assert.deepEqual(f.sent.map(item=>[item.to,item.text]),[[jid,'✅ Agendado: terça-feira, 17/11 às 14:00.'],[group,'📅 Novo agendamento: uma reunião com Ana · +5511998765432, terça-feira, 17/11 às 14:00.']]);
+  f.sent.length=0;f.advance(26*3600_000+59*60_000);await f.sales.tick();assert.equal(f.sent.length,0);
+  f.advance(60_000);await f.sales.tick();await f.sales.tick();
+  assert.deepEqual(f.sent.map(item=>[item.to,item.text]),[[jid,'Olá! Passando para lembrar do nosso compromisso: uma reunião, terça-feira, 17/11 às 14:00.'],[group,'⏰ Em 1 hora: uma reunião com Ana · +5511998765432, terça-feira, 17/11 às 14:00.']]);
+  f.sent.length=0;f.advance(30*60_000);await f.sales.tick();await f.sales.tick();
+  assert.deepEqual(f.sent.map(item=>[item.to,item.text]),[[group,'⏰ Em 30 minutos: uma reunião com Ana · +5511998765432, terça-feira, 17/11 às 14:00.']]);
+  f.sent.length=0;f.advance(60*60_000);await f.sales.tick();assert.equal(f.sent.length,0);
+});
+test('sem grupo escolhido o dono não recebe nada; falha no grupo não repete o aviso',async t=>{
+  const f=await fixture(t);await f.sales.save({agenda:{enabled:true,slotMinutes:60}});
+  await f.sales.execute(jid,(await f.sales.plan(jid,[{kind:'agendar',value:'2026-11-17 14:00'}])).steps);
+  f.advance(27*3600_000);await f.sales.tick();assert.deepEqual(f.sent.map(item=>item.to),[jid,jid]);
+  // Com o contato pausado, só o dono é avisado.
+  const p=await fixture(t);await p.sales.save({agenda:{enabled:true,slotMinutes:60,ownerGroup:group}});
+  await p.sales.execute(jid,(await p.sales.plan(jid,[{kind:'agendar',value:'2026-11-17 14:00'}])).steps);await p.store.update(data=>{data.contacts[jid].automationPaused=true;});
+  p.sent.length=0;p.advance(27*3600_000);await p.sales.tick();assert.deepEqual(p.sent.map(item=>item.to),[group]);
+  const g=await fixture(t);await g.sales.save({agenda:{enabled:true,slotMinutes:60,ownerGroup:group}});
+  const send=g.client.sendText;let failures=0;g.client.sendText=async(to,text,options)=>{if(to===group) {failures++;throw Error('falhou');}return send(to,text,options);};
+  await g.sales.execute(jid,(await g.sales.plan(jid,[{kind:'agendar',value:'2026-11-17 14:00'}])).steps);
+  g.advance(27*3600_000);await g.sales.tick();await g.sales.tick();
+  assert.equal(failures,2);assert.ok((await g.sales.view()).log.some(entry=>entry.action==='error' && /grupo de agenda/.test(entry.detail)));
+});
+test('atendente agenda à mão: confirma ao cliente, avisa o grupo, bloqueia conflito e recebe lembretes com a IA da agenda desligada',async t=>{
+  const f=await fixture(t),call=(method,input,query='')=>f.sales.handle({method},'/api/sales/appointments',new URL('http://x/'+query),async()=>input);
+  await f.sales.save({agenda:{slotMinutes:60,ownerGroup:group}});
+  await assert.rejects(call('POST',{jid,start:'2026-11-16T09:00:00-03:00'}),error=>error.status===422);
+  await assert.rejects(call('POST',{jid,start:'amanhã'}),error=>error.status===422);
+  await assert.rejects(call('POST',{jid:group,start:'2026-11-18T15:00:00-03:00'}),error=>error.status===422);
+  const created=await call('POST',{jid,start:'2026-11-18T15:00:00-03:00',notify:true,name:'Bruno'});
+  assert.equal(created.status,201);assert.equal(created.body.appointment.source,'manual');assert.equal(created.body.appointment.end,'2026-11-18T19:00:00.000Z');
+  assert.deepEqual(f.sent.map(item=>[item.to,item.text]),[[jid,'✅ Agendado: quarta-feira, 18/11 às 15:00.'],[group,'📅 Novo agendamento: uma reunião com Bruno · +5511998765432, quarta-feira, 18/11 às 15:00.']]);
+  await assert.rejects(call('POST',{jid:'5511911112222@s.whatsapp.net',start:'2026-11-18T15:30:00-03:00'}),error=>error.status===409);
+  f.sent.length=0;f.advance(52*3600_000);await f.sales.tick();
+  assert.deepEqual(f.sent.map(item=>item.to),[jid,group]);
+  f.sent.length=0;await call('DELETE',undefined,'?id='+created.body.appointment.id);
+  assert.deepEqual(f.sent.map(item=>[item.to,item.text]),[[group,'❌ Cancelado: uma reunião com Bruno · +5511998765432, quarta-feira, 18/11 às 15:00.']]);
+});
