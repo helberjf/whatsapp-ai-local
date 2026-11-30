@@ -9,6 +9,8 @@ test('Agenda primeiro, compromissos persistentes e rotinas independentes',async(
     await expect(page.locator('.main-nav button').first()).toHaveAttribute('id','nav-agenda');
     const ids=await page.locator('.main-nav button').evaluateAll(buttons=>buttons.map(button=>button.id));
     if(ids.includes('nav-documents')) expect(ids.indexOf('nav-documents')).toBeGreaterThan(ids.length/2);
+    await expect(page.locator('#agenda-summary-enabled')).toBeChecked();await expect(page.locator('#agenda-summary-hour')).toHaveValue('21');await expect(page.locator('#agenda-mode')).toHaveValue('robot');
+    await page.locator('#agenda-summary-hour').selectOption('22');await expect(page.locator('#agenda-settings-status')).toContainText('22h');
     await page.locator('#agenda-routine-kind').selectOption('weekday');
     await page.locator('#agenda-routine-text').fill('08:00 — Academia\n09:00 — Trabalho');
     await page.locator('#agenda-routine-save').click();await expect(page.locator('#agenda-routine-status')).toContainText('salva');

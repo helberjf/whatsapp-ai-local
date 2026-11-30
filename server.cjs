@@ -168,7 +168,7 @@ function createWhatsAppServer(options={}) {
     const crm=createCrmService({store}),automation=createAutomationService({store,client,humanizer}),groupPresentation=createGroupPresentation({store});
     const triggers=createTriggerService({store,client,now,humanizer});
     const scheduler=createScheduler({store,client,now});
-    const agenda=createAgendaService({store,client,now});
+    const agenda=createAgendaService({store,client,ai:extra.services.ai,now});
     const team=createTeamService({store,client,ai:extra.services.ai,now});
     const requests=new Map(),chatDelta=createChatDelta();
     let events=null;
@@ -335,6 +335,7 @@ function createWhatsAppServer(options={}) {
       res.setHeader('X-WhatsApp-Account',account.id);
       if(route==='/api/agenda' && req.method==='GET') return json(res,200,await agenda.read());
       if(route==='/api/agenda/events' && req.method==='POST') return json(res,201,await agenda.create(await readBody(req)));
+      if(route==='/api/agenda/settings' && req.method==='PUT') return json(res,200,await agenda.saveSettings(await readBody(req)));
       if(route==='/api/agenda/routine' && req.method==='PUT') return json(res,200,await agenda.saveRoutine(await readBody(req)));
       const agendaEvent=route.match(/^\/api\/agenda\/events\/([a-zA-Z0-9_-]{8,100})$/);
       if(agendaEvent && req.method==='DELETE') return json(res,200,await agenda.remove(agendaEvent[1]));

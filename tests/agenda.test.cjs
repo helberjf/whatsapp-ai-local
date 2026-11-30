@@ -35,7 +35,9 @@ test('horários ambíguos e minutos inválidos não são silenciosamente corrigi
 });
 test('não inventa datas, rejeita datas impossíveis/passadas e durações inválidas',()=>{
   assert.equal(parse('Bom dia pessoal'),null);
-  for(const text of ['Dentista amanhã','Dentista às 14h','Consulta 31/02/2027 às 10h','Reunião hoje às 8h','Reunião amanhã às 25h','Reunião amanhã às 14h por 0 minutos','Reunião amanhã às 14h por -2 horas']) assert.ok(parse(text)?.error,text);
+  assert.equal(parse('Dentista às 14h').start,'2026-11-30T17:00:00.000Z','sem data: hoje, se o horário ainda não passou');
+  assert.equal(parse('Dentista às 8h').start,'2026-12-01T11:00:00.000Z','sem data e horário já passado: amanhã');
+  for(const text of ['Dentista amanhã','Consulta 31/02/2027 às 10h','Reunião hoje às 8h','Reunião amanhã às 25h','Reunião amanhã às 14h por 0 minutos','Reunião amanhã às 14h por -2 horas']) assert.ok(parse(text)?.error,text);
   assert.equal(parse('Cancelar reunião amanhã às 14h'),null);
   assert.equal(parse('Não marcar reunião amanhã às 14h'),null);
 });

@@ -71,10 +71,27 @@
     $('agenda-create-group').hidden=matches.length>0 || C.connection()?.state!=='connected';
     $('agenda-group-status').textContent=matches.length?`${matches.length===1?'Grupo Agenda encontrado.':matches.length+' grupos Agenda encontrados.'} Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.`:'Crie um grupo chamado Agenda no WhatsApp. Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.';
   }
+  let settingsSaving=false;
+  function renderSettings(settings,aiAvailable) {
+    if(settingsSaving || !settings) return;
+    $('agenda-mode').value=settings.ai?'ai':'robot';
+    $('agenda-mode').querySelector('option[value="ai"]').disabled=!aiAvailable && !settings.ai;
+    $('agenda-mode-help').textContent=settings.ai?'A IA lê frases livres e vários compromissos por mensagem. Se ela falhar, o robô assume.':aiAvailable?'O robô entende data, hora, duração, prioridade, cancelar e remarcar.':'O robô entende data, hora, duração, prioridade, cancelar e remarcar. Para usar a IA, configure o Assistente de IA.';
+    $('agenda-summary-enabled').checked=settings.summary.enabled;$('agenda-summary-hour').value=String(settings.summary.hour);$('agenda-summary-hour').disabled=!settings.summary.enabled;
+  }
+  async function saveSettings(input,message) {
+    settingsSaving=true;for(const id of ['agenda-mode','agenda-summary-enabled','agenda-summary-hour']) $(id).disabled=true;
+    try {const settings=await api('/agenda/settings','PUT',input);settingsSaving=false;renderSettings(settings,true);status('agenda-settings-status',message);}
+    catch(error) {status('agenda-settings-status',error.message,true);}
+    finally {settingsSaving=false;$('agenda-mode').disabled=false;$('agenda-summary-enabled').disabled=false;await refresh();}
+  }
+  $('agenda-mode').addEventListener('change',()=>{const ai=$('agenda-mode').value==='ai';saveSettings({ai},ai?'IA da agenda ligada.':'Robô de regras ligado.');});
+  $('agenda-summary-enabled').addEventListener('change',()=>{const enabled=$('agenda-summary-enabled').checked;saveSettings({summary:{enabled}},enabled?'Resumo da véspera ligado.':'Resumo da véspera desligado.');});
+  $('agenda-summary-hour').addEventListener('change',()=>{const hour=Number($('agenda-summary-hour').value);saveSettings({summary:{hour}},'Resumo às '+hour+'h da véspera.');});
   function refresh() {
     if(loading) return loading;
     const revision=routineRevision;
-    loading=api('/agenda').then(result=>{events=result.events;if(revision===routineRevision) routines=result.routines;loaded=true;render();renderRoutine();groups();status('agenda-status',result.lastError || '',!!result.lastError);}).catch(error=>status('agenda-status',error.message,true)).finally(()=>{loading=null;});return loading;
+    loading=api('/agenda').then(result=>{events=result.events;if(revision===routineRevision) routines=result.routines;loaded=true;render();renderRoutine();groups();renderSettings(result.settings,result.aiAvailable);status('agenda-status',result.lastError || result.lastAiError || '',!!(result.lastError || result.lastAiError));}).catch(error=>status('agenda-status',error.message,true)).finally(()=>{loading=null;});return loading;
   }
   function poll() {clearTimeout(timer);timer=setTimeout(async()=>{await refresh();poll();},visible?5000:60000);}
   $('nav-agenda').addEventListener('click',()=>C.showView('page-agenda','nav-agenda'));
