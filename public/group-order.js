@@ -67,6 +67,8 @@
     document.addEventListener('keydown',event=>{if(event.key==='Escape' && openMenu) {event.preventDefault();closeMenu(true);}});
     return refresh();
   }
-  const sync=chats=>chats.some(chat=>!known(chat.jid) || (typeof chat.archived==='boolean' && chat.archived!==state.archived.includes(chat.jid)))?refresh():Promise.resolve(state);
+  // Fixar ou desafixar no celular também reordena os grupos aqui.
+  const pinChanged=chat=>typeof chat.pinned==='boolean' && chat.archived!==true && !state.archived.includes(chat.jid) && chat.pinned!==state.pinned.includes(chat.jid);
+  const sync=chats=>chats.some(chat=>!known(chat.jid) || (typeof chat.archived==='boolean' && chat.archived!==state.archived.includes(chat.jid)) || pinChanged(chat))?refresh():Promise.resolve(state);
   globalThis.WhatsAppGroups={init,isPinned:pinned,isArchived:chat=>isArchived(chat.jid,chat),arrange,wrap,refresh,sync};
 })();

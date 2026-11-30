@@ -57,6 +57,23 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     chats[jid]={...previous,locked,lockedAt,...(individual(alias)?{alias}:{})};
     scheduleArchiveSave();
   }
+  // Fixar: pinAt é quando o WhatsApp registrou a mudança (fixar ou desafixar); a mais recente vale.
+  function rememberPin(service,jid,pinned,pinAt=Date.now(),{alias,onlyNewer=false}={}) {
+    const id=instanceKey(service);
+    if(!id || (!individual(jid) && !group(jid)) || typeof pinned!=='boolean' || !Number.isFinite(pinAt)) return false;
+    const chats=archives()[id] ||= {},previous=chats[jid];
+    if(onlyNewer && Number.isFinite(previous?.pinAt) && previous.pinAt>=pinAt) return false;
+    if(previous?.pinned===pinned && previous.pinAt===pinAt) return false;
+    chats[jid]={...previous,pinned,pinAt,...(individual(alias)?{alias}:{})};
+    scheduleArchiveSave();
+    return true;
+  }
+  function pinWithPhone(service,jid,pinned,pinAt,options={}) {
+    rememberPin(service,jid,pinned,pinAt,options);
+    phoneFor(service,jid).then(phone=>{if(phone) {rememberPin(service,jid,pinned,pinAt,{...options,alias:phone});rememberPin(service,phone,pinned,pinAt,{...options,alias:jid});}},()=>{});
+  }
+  // O Baileys informa o momento da fixação em milissegundos (app state) ou em segundos (histórico).
+  const pinTime=value=>{const n=numberOf(value);return n>0?(n<1e11?n*1000:n):0;};
   const archiveMeta=service=>{const id=instanceKey(service),meta=archives()[ARCHIVE_META] ||= {};return id?meta[id] ||= {}:{};};
   // "Manter conversas arquivadas" desligado = unarchiveChats true: mensagem nova tira a conversa das arquivadas.
   function unarchiveSetting(service) {
@@ -78,8 +95,15 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     phoneFor(service,jid).then(phone=>{if(phone) {rememberArchive(service,jid,archived,updatedAt ?? Date.now(),{...options,alias:phone});rememberArchive(service,phone,archived,updatedAt ?? Date.now(),{...options,alias:jid});}},()=>{});
     return changed;
   }
-  const archiveFrom=(service,list)=>{for(const chat of Array.isArray(list)?list:[]) {
+  // live: atualização vinda do app state, em que pinned null quer dizer "desafixada". No histórico,
+  // a ausência de fixação não é uma mudança e não pode apagar o que foi registrado depois.
+  const archiveFrom=(service,list,{live=false}={})=>{for(const chat of Array.isArray(list)?list:[]) {
     if(typeof chat?.archived==='boolean') rememberWithPhone(service,chat.id,chat.archived);
+    if(chat && 'pinned' in chat) {
+      const at=pinTime(chat.pinned);
+      if(at) pinWithPhone(service,chat.id,true,at,{onlyNewer:true});
+      else if(live && (chat.pinned===null || chat.pinned===0)) pinWithPhone(service,chat.id,false,Date.now(),{onlyNewer:true});
+    }
     if(typeof chat?.locked==='boolean') {
       const lockedAt=Date.now();
       rememberLock(service,chat.id,chat.locked,lockedAt);
@@ -138,7 +162,7 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     socket.ev.on('chats.upsert',chats=>archiveFrom(service,chats));
     socket.ev.on('messaging-history.set',payload=>archiveFrom(service,payload?.chats));
     socket.ev.on('chats.update',updates=>{
-      archiveFrom(service,updates);
+      archiveFrom(service,updates,{live:true});
       for(const chat of Array.isArray(updates)?updates:[]) {
         if(!expirationValid(chat.ephemeralExpiration)) continue;
         const timestamp=Number(chat.ephemeralSettingTimestamp?.low ?? chat.ephemeralSettingTimestamp);
@@ -229,9 +253,22 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     if(!id) return fail(response,503,'O WhatsApp precisa estar conectado.');
     try {
       observe(service);const meta=archiveMeta(service);
-      return response.status(200).json({extensionVersion:2,archiveSync:true,snapshot:true,groupArchiveSync:true,lockSync:true,groupsSnapshotAt:meta.groupsSnapshotAt || null,snapshotAt:meta.snapshotAt || null,unarchiveChats:unarchiveSetting(service),chats:archives()[id] || {}});
+      return response.status(200).json({extensionVersion:2,archiveSync:true,snapshot:true,groupArchiveSync:true,lockSync:true,pinSync:true,pinsSnapshotAt:meta.pinsSnapshotAt || null,groupsSnapshotAt:meta.groupsSnapshotAt || null,snapshotAt:meta.snapshotAt || null,unarchiveChats:unarchiveSetting(service),chats:archives()[id] || {}});
     }
     catch {return fail(response,503,'Não foi possível ler as conversas arquivadas.');}
+  };}
+  // Fixar ou desafixar pela central muda também o WhatsApp (celular e demais aparelhos).
+  function pinHandler(controller) {return async(request,response)=>{
+    const {chat,pinned}=request.body || {};
+    if((!individual(chat) && !group(chat)) || typeof pinned!=='boolean') return fail(response,422,'Escolha uma conversa válida para fixar ou desafixar.');
+    const service=serviceFor(controller,request);
+    if(typeof service?.client?.chatModify!=='function' || !instanceKey(service)) return fail(response,503,'O WhatsApp precisa estar conectado.');
+    try {
+      observe(service);
+      await service.client.chatModify({pin:pinned},chat);
+      const pinAt=Date.now();pinWithPhone(service,chat,pinned,pinAt);
+      return response.status(200).json({success:true,chat,pinned,pinAt});
+    } catch {return fail(response,502,'O WhatsApp não confirmou a fixação da conversa.');}
   };}
   // Lê do WhatsApp o estado atual de arquivar/desarquivar sem gravar nada na sessão: o mesmo pedido que o
   // Baileys faz ao sincronizar do zero, mas decodificado aqui, sem alterar a versão salva nem disparar eventos.
@@ -271,17 +308,19 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
   }
   async function readArchiveSnapshot(socket) {
     const {mutations,partial}=await readAppState(socket,SNAPSHOT_COLLECTION);
-    const chats=[],locks=[];let unarchiveChats=null;
+    const chats=[],locks=[],pins=[];let unarchiveChats=null;
     for(const {syncAction,index} of Object.values(mutations)) {
       const [type,jid]=Array.isArray(index)?index:[],value=syncAction?.value;
       if(value?.unarchiveChatsSetting && typeof value.unarchiveChatsSetting.unarchiveChats==='boolean') unarchiveChats=value.unarchiveChatsSetting.unarchiveChats;
+      if(type==='pin_v1' && value?.pinAction && pinTime(value.timestamp))
+        pins.push({jid,pinned:value.pinAction.pinned===true,pinAt:pinTime(value.timestamp)});
       if(type==='lock' && typeof value?.lockChatAction?.locked==='boolean')
         locks.push({jid,locked:value.lockChatAction.locked,lockedAt:numberOf(value.timestamp) || 0});
       const action=value?.archiveChatAction;if(type!=='archive' || !action || typeof action.archived!=='boolean') continue;
       const lastMessage=numberOf(action.messageRange?.lastMessageTimestamp);
       chats.push({jid,archived:action.archived,updatedAt:numberOf(value.timestamp) || 0,lastMessageAt:lastMessage>0?lastMessage*1000:undefined});
     }
-    return {chats,locks,unarchiveChats,partial};
+    return {chats,locks,pins,unarchiveChats,partial};
   }
   function groupsHandler(controller) {return async(request,response)=>{
     const service=serviceFor(controller,request);
@@ -332,7 +371,7 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     if(!id || typeof socket?.query!=='function' || typeof socket.authState?.keys?.get!=='function') return Promise.reject(Object.assign(new Error('not connected'),{status:503}));
     if(snapshots.has(id)) return snapshots.get(id);
     const job=(async()=>{
-      const {chats,locks,unarchiveChats,partial}=await readArchiveSnapshot(socket);
+      const {chats,locks,pins,unarchiveChats,partial}=await readArchiveSnapshot(socket);
       let changed=0,linked=0;
       for(const chat of chats) {
         const options={lastMessageAt:chat.lastMessageAt,onlyNewer:true};
@@ -345,7 +384,12 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
         rememberLock(service,entry.jid,entry.locked,entry.lockedAt,{onlyNewer:true,alias:phone || undefined});
         if(phone) rememberLock(service,phone,entry.locked,entry.lockedAt,{onlyNewer:true,alias:entry.jid});
       }
-      const meta=archiveMeta(service);meta.snapshotAt=Date.now();if(!partial) meta.groupsSnapshotAt=meta.snapshotAt;if(typeof unarchiveChats==='boolean') meta.unarchiveChats=unarchiveChats;scheduleArchiveSave();
+      for(const entry of pins) {
+        const phone=await phoneFor(service,entry.jid);
+        rememberPin(service,entry.jid,entry.pinned,entry.pinAt,{onlyNewer:true,alias:phone || undefined});
+        if(phone) rememberPin(service,phone,entry.pinned,entry.pinAt,{onlyNewer:true,alias:entry.jid});
+      }
+      const meta=archiveMeta(service);meta.snapshotAt=Date.now();if(!partial) meta.groupsSnapshotAt=meta.pinsSnapshotAt=meta.snapshotAt;if(typeof unarchiveChats==='boolean') meta.unarchiveChats=unarchiveChats;scheduleArchiveSave();
       return {archived:chats.filter(chat=>chat.archived && (individual(chat.jid) || group(chat.jid))).length,lid:chats.filter(chat=>chat.archived && String(chat.jid).endsWith('@lid')).length,linked,changed,partial,snapshotAt:meta.snapshotAt,unarchiveChats:unarchiveSetting(service)};
     })().finally(()=>snapshots.delete(id));
     snapshots.set(id,job);return job;
@@ -362,7 +406,7 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
         error:missingKey?'O WhatsApp ainda não enviou as chaves para ler as arquivadas deste aparelho. Deixe conectado alguns minutos e tente de novo.':'O WhatsApp não respondeu à leitura das arquivadas.'});
     }
   };}
-  return {expirationFor,capabilityHandler,ephemeralHandler,archivedHandler,archiveSnapshotHandler,archiveSnapshot,groupsHandler,listsHandler,observe,rememberArchive,viewOnceHandler,historyRecoveryHandler};
+  return {expirationFor,capabilityHandler,ephemeralHandler,archivedHandler,archiveSnapshotHandler,archiveSnapshot,groupsHandler,listsHandler,pinHandler,observe,rememberArchive,rememberPin,viewOnceHandler,historyRecoveryHandler};
 }
 function patchBundle(source,version) {
   if(version!=='2.3.7') throw new Error('Unsupported Evolution version; expected 2.3.7.');
@@ -377,7 +421,7 @@ function patchBundle(source,version) {
   if([route,send,events,media,upsertStart,upsertEnd].some(anchor=>source.split(anchor).length!==2)) throw new Error('Evolution extension patch anchors must each occur exactly once.');
   if(source.split(historyStatus).length!==3) throw new Error('Evolution history status anchors changed.');
   const extension='require("/evolution/local/evolution-extensions.cjs")';
-  const patched=source.replace(route,`.get(this.routerPath("localCapabilities"),...e,${extension}.capabilityHandler(Y)).get(this.routerPath("localArchived"),...e,${extension}.archivedHandler(Y)).get(this.routerPath("localGroups"),...e,${extension}.groupsHandler(Y)).get(this.routerPath("localLists"),...e,${extension}.listsHandler(Y)).post(this.routerPath("localArchivedSnapshot"),...e,${extension}.archiveSnapshotHandler(Y)).post(this.routerPath("localHistoryRecovery"),...e,${extension}.historyRecoveryHandler(Y)).post(this.routerPath("updateEphemeral"),...e,${extension}.ephemeralHandler(Y)).post(this.routerPath("sendViewOnce"),...e,${extension}.viewOnceHandler(Y))`+route).replace(send,`l=await this.sendMessage(r,t,u,a,c,null,${extension}.expirationFor(this,r),m)`).replace(events,`eventHandler(){${extension}.observe(this);this.client.ev.process(`).replace(media,`if(${extension}.isViewOnce(n))throw"Mídia de visualização única";`+media)
+  const patched=source.replace(route,`.get(this.routerPath("localCapabilities"),...e,${extension}.capabilityHandler(Y)).get(this.routerPath("localArchived"),...e,${extension}.archivedHandler(Y)).get(this.routerPath("localGroups"),...e,${extension}.groupsHandler(Y)).get(this.routerPath("localLists"),...e,${extension}.listsHandler(Y)).post(this.routerPath("localArchivedSnapshot"),...e,${extension}.archiveSnapshotHandler(Y)).post(this.routerPath("localPin"),...e,${extension}.pinHandler(Y)).post(this.routerPath("localHistoryRecovery"),...e,${extension}.historyRecoveryHandler(Y)).post(this.routerPath("updateEphemeral"),...e,${extension}.ephemeralHandler(Y)).post(this.routerPath("sendViewOnce"),...e,${extension}.viewOnceHandler(Y))`+route).replace(send,`l=await this.sendMessage(r,t,u,a,c,null,${extension}.expirationFor(this,r),m)`).replace(events,`eventHandler(){${extension}.observe(this);this.client.ev.process(`).replace(media,`if(${extension}.isViewOnce(n))throw"Mídia de visualização única";`+media)
     .replace('console.log("received on-demand history sync, messages=",e)','console.log("received on-demand history sync, count=",e.length)');
   // Um erro ao gravar uma mensagem não pode descartar as seguintes no mesmo lote do WhatsApp.
   const withHistoryStatus=patched.replaceAll(historyStatus,'source:!0,contextInfo:!0,status:!0,MessageUpdate:{select:{status:!0}}')

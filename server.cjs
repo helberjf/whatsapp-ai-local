@@ -24,7 +24,8 @@ const {createSpeechEngines}=require('./lib/speech.cjs');
 const {createVoiceFlow}=require('./lib/voice-flow.cjs');
 const {createSalesService}=require('./lib/sales.cjs');
 const {createFollowUpService}=require('./lib/followup.cjs');
-const {createMessagingRoutes,optionalSendFlag}=require('./lib/messaging-routes.cjs');
+const {createMessagingRoutes,optionalSendFlag,MAX_PINNED}=require('./lib/messaging-routes.cjs');
+const savedGroupPins=data=>new Set(Array.isArray(data?.groupPresentation?.pinned)?data.groupPresentation.pinned:[]);
 const {pruneState}=require('./lib/housekeeping.cjs');
 const {createEvolutionEvents}=require('./lib/evolution-events.cjs');
 const {createChatDelta}=require('./lib/chat-delta.cjs');
@@ -54,6 +55,21 @@ function archivedOf(chat,contacts,remote,groupState) {
   const since=fromWhatsApp?reported.lastMessageAt || reported.updatedAt:local?.updatedAt;
   if(archived && remote?.meta?.unarchiveChats===true && since>0 && Number(chat.lastMessage?.timestamp || 0)>since+1000) return false;
   return archived;
+}
+// Fixada: vale o registro mais recente entre o WhatsApp e a central. Depois de uma leitura completa do WhatsApp,
+// conversa sem fixação lá e fixada aqui antes da leitura deixa de estar fixada (as duas listas ficam iguais).
+// null: nada se sabe da conversa (grupos guardam a ordem em groupPresentation).
+function pinnedOf(chat,contacts,remote) {
+  const ids=[chat.jid,...(chat.aliasJids || [])];
+  const reported=ids.map(id=>remote?.get?.(id)).filter(item=>typeof item?.pinned==='boolean').sort((a,b)=>b.pinAt-a.pinAt)[0];
+  const local=ids.map(id=>contacts?.[id]).filter(contact=>typeof contact?.pinned==='boolean')
+    .map(contact=>({pinned:contact.pinned,at:Date.parse(contact.pinUpdatedAt || contact.pinnedAt || '') || 0,pinnedAt:contact.pinnedAt || null}))
+    .sort((a,b)=>b.at-a.at)[0];
+  if(reported && reported.pinAt>=(local?.at || 0)) return {pinned:reported.pinned,pinnedAt:reported.pinned?new Date(reported.pinAt).toISOString():null};
+  const scanned=remote?.meta?.pinSync===true?remote.meta.pinsSnapshotAt:null;
+  if(local?.pinned && !reported && scanned && local.at<scanned) return {pinned:false,pinnedAt:null};
+  if(local) return {pinned:local.pinned,pinnedAt:local.pinned?local.pinnedAt:null};
+  return scanned?{pinned:false,pinnedAt:null}:null;
 }
 function lockedOf(chat,remote) {
   const reported=[chat.jid,...(chat.aliasJids || [])].map(id=>remote?.get?.(id))
@@ -176,7 +192,20 @@ function createWhatsAppServer(options={}) {
       requests.set(id,{hash,promise});if(requests.size>1000) requests.delete(requests.keys().next().value);
       return promise;
     }
-    const messaging=createMessagingRoutes({client,store,sendOnce,voice,speech,avatars,transcriptions,now});
+    // O WhatsApp aceita até 3 conversas fixadas, somando contatos e grupos.
+    async function assertPinRoom(jid) {
+      const [data,remote,list]=await Promise.all([store.read(),client.archivedState?.().catch(()=>null),client.inboxChats().catch(()=>[])]);
+      const groups=savedGroupPins(data),chats=mergeAliasChats(list,data.contacts),known=new Set(chats.flatMap(chat=>[chat.jid,...(chat.aliasJids || [])]));
+      // Fixadas que não aparecem na lista (ainda sem mensagens carregadas) também contam.
+      for(const [id,alias] of [...Object.keys(data.contacts || {}).map(id=>[id,remote?.get?.(id)?.alias]),...[...(remote || [])].filter(([,item])=>item.pinned).map(([id,item])=>[id,item.alias])]) {
+        if(known.has(id) || (alias && known.has(alias))) continue;
+        known.add(id);if(alias) known.add(alias);chats.push({jid:id,aliasJids:alias?[alias]:[]});
+      }
+      const others=chats.filter(chat=>chat.jid!==jid && !(chat.aliasJids || []).includes(jid) && !archivedOf(chat,data.contacts,remote,data.groupPresentation))
+        .filter(chat=>{const pin=pinnedOf(chat,data.contacts,remote);return pin?pin.pinned:chat.isGroup || groupJid(chat.jid)?groups.has(chat.jid):false;});
+      if(others.length>=MAX_PINNED) throw new ApiError(`Você pode fixar até ${MAX_PINNED} conversas, como no WhatsApp. Desafixe outra antes.`,409);
+    }
+    const messaging=createMessagingRoutes({client,store,sendOnce,voice,speech,avatars,transcriptions,now,assertPinRoom});
     const housekeeping=()=>store.update(data=>pruneState(data,now()));
     let replyTick=null,lastPoll=0,pollAgain=false,eventTimer=null,stopped=false;
     const pollReplies=()=>{
@@ -202,7 +231,7 @@ function createWhatsAppServer(options={}) {
     const stop=()=>{stopped=true;clearTimeout(eventTimer);events?.stop();voice.stop();team.stop();triggers.stop();automation.stop();scheduler.stop();assistant.stop();};
     // Ao fechar, espera o ciclo em andamento e as transcrições: nada grava depois que o PostgreSQL fecha.
     const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),assistant.idle(),sales.idle(),followUp.idle(),transcriptions.idle()]);};
-    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
+    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
   }
   const runtimes=new Map(accounts.list().map(account=>[account.id,createAccountRuntime(account)]));
   async function accountList() {
@@ -267,7 +296,7 @@ function createWhatsAppServer(options={}) {
       // A conta vem do cabeçalho X-WhatsApp-Account; sem ele, vale a primeira conta (a original).
       const chosen=req.headers['x-whatsapp-account'],runtime=runtimes.get(chosen===undefined?accounts.fallback().id:chosen);
       if(!runtime) return json(res,404,{error:'Conta não encontrada. Recarregue a página.'});
-      const {account,client,store,rules,transcriptions,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging}=runtime;
+      const {account,client,store,rules,transcriptions,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom}=runtime;
       res.setHeader('X-WhatsApp-Account',account.id);
       if(route==='/api/prospection/drafts') return json(res,200,await prospectionDrafts({account,config:options.config,method:req.method,input:req.method==='PATCH'?await readBody(req):undefined,fetchImpl:options.prospectionFetch}));
       if(route==='/api/accounts' && req.method==='GET') return json(res,200,await accountList());
@@ -306,10 +335,18 @@ function createWhatsAppServer(options={}) {
         const [list,remote,data]=await Promise.all([client.inboxChats(),client.archivedState(),store.read()]);
         const groups=new Map(list.filter(chat=>chat.isGroup || groupJid(chat.jid)).map(chat=>[chat.jid,chat]));
         for(const [jid,item] of remote || []) if(groupJid(jid) && item.archived && !groups.has(jid)) groups.set(jid,{jid});
-        return json(res,200,await groupPresentation.reconcile([...groups.keys()],new Map([...groups].map(([jid,chat])=>[jid,archivedOf(chat,data.contacts,remote,data.groupPresentation)]))));
+        const pins=new Map([...groups].map(([jid,chat])=>[jid,pinnedOf(chat,data.contacts,remote)?.pinned]).filter(([,value])=>typeof value==='boolean'));
+        return json(res,200,await groupPresentation.reconcile([...groups.keys()],new Map([...groups].map(([jid,chat])=>[jid,archivedOf(chat,data.contacts,remote,data.groupPresentation)])),pins));
       }
       if(route==='/api/group-presentation' && req.method==='PUT') return json(res,200,await groupPresentation.reorder(await readBody(req)));
-      if(route==='/api/group-presentation/pin' && req.method==='PATCH') {const input=await readBody(req);return json(res,200,await groupPresentation.setPinned(input.jid,input.pinned));}
+      if(route==='/api/group-presentation/pin' && req.method==='PATCH') {
+        const input=await readBody(req);
+        if(!groupJid(input.jid) || typeof input.pinned!=='boolean') throw new ApiError('Grupo inválido.',422);
+        if((await groupPresentation.read()).archived.includes(input.jid)) throw new ApiError('Desarquive o grupo antes de fixá-lo.',409);
+        if(input.pinned) await assertPinRoom(input.jid);
+        await client.pinChat(input.jid,input.pinned);
+        return json(res,200,await groupPresentation.setPinned(input.jid,input.pinned));
+      }
       if(route==='/api/group-presentation/archive' && req.method==='PATCH') {
         const input=await readBody(req);
         if(!groupJid(input.jid) || typeof input.archived!=='boolean') throw new ApiError('Grupo inválido.',422);
@@ -346,7 +383,8 @@ function createWhatsAppServer(options={}) {
         const listed=mergeAliasChats(await client.inboxChats(),data.contacts,waiting),extra=await archivedOnlyChats(listed,archived,data.contacts,client);
         const chats=[...listed,...extra].map(chat=>{const contact=data.contacts[chat.jid],seen=contact?.readState,last=chat.lastMessage,since=chat.waitingSince ?? waiting[chat.jid]?.since;
           const read=last && seen && (seen.lastSeenId===last.id || seen.messageIds?.includes(last.id));
-          return {...chat,...contactDefault(),...contact,archived:archivedOf(chat,data.contacts,archived,data.groupPresentation),locked:lockedOf(chat,archived),...(since!==undefined?{waitingSince:since}:{}),...(read?{unread:0}:{})};});
+          const pin=pinnedOf(chat,data.contacts,archived);
+          return {...chat,...contactDefault(),...contact,...(pin?{pinned:pin.pinned,pinnedAt:pin.pinnedAt}:{}),archived:archivedOf(chat,data.contacts,archived,data.groupPresentation),locked:lockedOf(chat,archived),...(since!==undefined?{waitingSince:since}:{}),...(read?{unread:0}:{})};});
         // delta=1: a tela recebe só as conversas alteradas desde a versão que já tem.
         if(url.searchParams.get('delta')==='1') return json(res,200,chatDelta.diff(chats.sort((a,b)=>(b.lastMessage?.timestamp || 0)-(a.lastMessage?.timestamp || 0)),url.searchParams.get('since')));
         return json(res,200,chats.filter(chat=>(!search || `${chat.name} ${chat.jid} ${chat.labels.join(' ')}`.toLocaleLowerCase('pt-BR').includes(search)) && (url.searchParams.get('unread')!=='1' || chat.unread>0) && (!url.searchParams.get('status') || chat.status===url.searchParams.get('status'))).sort((a,b)=>(b.lastMessage?.timestamp || 0)-(a.lastMessage?.timestamp || 0)));

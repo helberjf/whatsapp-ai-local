@@ -65,6 +65,56 @@ test('arquivada: vale o mais recente entre o WhatsApp e a central; sem extensão
   assert.equal((await state())[jidOf(1)],true,'arquivar de novo no celular volta a valer');
 });
 
+test('extensão guarda fixar/desafixar do celular e fixa no WhatsApp pelo pedido da central',async()=>{
+  const handlers={},saved=[],modified=[];
+  const extension=createExtension({load:()=>({}),save:()=>{}},{load:()=>({}),save:value=>saved.push(structuredClone(value)),delayMs:5});
+  const service={instanceId:'inst',client:{ev:{on(event,handler){(handlers[event] ||= []).push(handler);}},chatModify:async(mod,jid)=>{modified.push([mod,jid]);}}},controller={waMonitor:{waInstances:{teste:service}}};
+  extension.observe(service);
+  const at=Date.now()-60_000;
+  for(const handler of handlers['messaging-history.set']) handler({chats:[{id:jidOf(1),pinned:Math.floor(at/1000)},{id:jidOf(2)},{id:jidOf(4),pinned:0}]});
+  for(const handler of handlers['chats.update']) handler([{id:'120363@g.us',pinned:at},{id:jidOf(3),pinned:null}]);
+  await wait(30);
+  const chats=saved.at(-1).inst;
+  assert.equal(chats[jidOf(1)].pinned,true);assert.equal(chats[jidOf(1)].pinAt,Math.floor(at/1000)*1000,'histórico informa em segundos');
+  assert.equal(chats['120363@g.us'].pinned,true);assert.equal(chats['120363@g.us'].pinAt,at);
+  assert.equal(chats[jidOf(3)].pinned,false,'desafixar no celular chega como pinned null');
+  assert.equal(chats[jidOf(2)],undefined);assert.equal(chats[jidOf(4)],undefined,'histórico sem fixação não desfaz nada');
+  let body,status;const response={status(code) {status=code;return this;},json(value) {body=value;return this;}};
+  await extension.pinHandler(controller)({params:{instanceName:'teste'},body:{chat:jidOf(1),pinned:false}},response);
+  assert.equal(status,200);assert.equal(body.pinned,false);assert.deepEqual(modified,[[{pin:false},jidOf(1)]]);
+  await extension.archivedHandler(controller)({params:{instanceName:'teste'},query:{}},response);
+  assert.equal(body.pinSync,true);assert.equal(body.chats[jidOf(1)].pinned,false);
+  await extension.pinHandler(controller)({params:{instanceName:'teste'},body:{chat:'abc',pinned:true}},response);assert.equal(status,422);
+  service.client.chatModify=async()=>{throw new Error('sem chave');};
+  await extension.pinHandler(controller)({params:{instanceName:'teste'},body:{chat:jidOf(1),pinned:true}},response);assert.equal(status,502);
+});
+
+test('fixadas: a central mostra as mesmas do WhatsApp e fixar pela central fixa no WhatsApp',async t=>{
+  const group='120363123@g.us',now=Date.now(),pins=[];
+  let remote={[jidOf(1)]:{pinned:true,pinAt:now-60_000},[group]:{pinned:true,pinAt:now-60_000}},pinsSnapshotAt=now-30_000;
+  const {call,server}=await serverWith(t,{
+    '/findChats/':[chatRow(jidOf(1),'Fixada no celular'),chatRow(jidOf(2),'Fixada só na central'),chatRow(jidOf(3),'Normal'),chatRow(group,'Grupo fixado')],'/findContacts/':[],
+    '/localGroups/':{groups:[{id:group,subject:'Grupo fixado'}]},
+    '/localArchived/':()=>({archiveSync:true,pinSync:true,pinsSnapshotAt,chats:remote}),
+    '/localPin/':input=>{pins.push(input);remote={...remote,[input.chat]:{pinned:input.pinned,pinAt:Date.now()}};return {success:true,chat:input.chat,pinned:input.pinned,pinAt:Date.now()};}
+  });
+  const state=async()=>Object.fromEntries((await call('/api/chats')).body.filter(chat=>!chat.isGroup).map(chat=>[chat.jid,chat.pinned===true]));
+  assert.deepEqual(await state(),{[jidOf(1)]:true,[jidOf(2)]:false,[jidOf(3)]:false});
+  assert.deepEqual((await call('/api/group-presentation')).body.pinned,[group],'grupo fixado no celular vai para o topo');
+  // Fixar pela central chama o WhatsApp e vale também na lista.
+  assert.equal((await call('/api/chat-state?jid='+encodeURIComponent(jidOf(2)),'PATCH',{pinned:true})).status,200);
+  assert.deepEqual(pins.at(-1),{chat:jidOf(2),pinned:true});
+  assert.equal((await state())[jidOf(2)],true);
+  const fourth=await call('/api/chat-state?jid='+encodeURIComponent(jidOf(3)),'PATCH',{pinned:true});
+  assert.equal(fourth.status,409,'limite de 3 soma contatos e grupos, como no WhatsApp');assert.equal(pins.length,1);
+  // Desafixar no celular depois vale aqui.
+  remote={...remote,[jidOf(1)]:{pinned:false,pinAt:Date.now()+1000},[group]:{pinned:false,pinAt:Date.now()+1000}};server.invalidateChats();
+  assert.equal((await state())[jidOf(1)],false);
+  assert.deepEqual((await call('/api/group-presentation')).body.pinned,[]);
+  const pinnedGroup=await call("/api/group-presentation/pin","PATCH",{jid:group,pinned:true});assert.equal(pinnedGroup.status,200,JSON.stringify(pinnedGroup.body));assert.equal(pinnedGroup.body.pinned[0],group);
+  assert.deepEqual(pins.at(-1),{chat:group,pinned:true});
+});
+
 test('contatos: agenda e conversas juntas, sem duplicar telefone e identificador privado, com busca e páginas',async t=>{
   const {call}=await serverWith(t,{
     '/findChats/':[chatRow(lid,'Ana LID',1793200100,jidOf(1)),chatRow(jidOf(2),'Bruno',1793200000)],
@@ -175,7 +225,8 @@ test('extensão lê as arquivadas antigas do WhatsApp sem alterar a sessão e se
   await wait(30);const chats=saved.at(-1).inst;
   assert.equal(chats[jidOf(1)].archived,true);assert.equal(chats[jidOf(1)].lastMessageAt,1700000000_000);
   assert.equal(chats[jidOf(2)].archived,false,'desarquivar registrado depois vale mais que o snapshot antigo');
-  assert.equal(chats[lid].archived,true);assert.equal(chats['120363@g.us'].archived,true);assert.equal(chats[jidOf(3)],undefined);
+  assert.equal(chats[lid].archived,true);assert.equal(chats['120363@g.us'].archived,true);
+  assert.deepEqual(chats[jidOf(3)],{pinned:true,pinAt:at},'fixação do snapshot fica registrada, sem estado de arquivo');
   await extension.archivedHandler(controller)({params:{instanceName:'teste'},query:{}},response);
   assert.equal(body.snapshot,true);assert.ok(body.snapshotAt>=at);assert.equal(body.unarchiveChats,true);
   await extension.archiveSnapshotHandler({waMonitor:{waInstances:{}}})({params:{instanceName:'teste'},query:{}},response);assert.equal(status,503);
