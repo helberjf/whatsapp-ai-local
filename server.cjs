@@ -12,6 +12,7 @@ const {createAvatarService}=require('./lib/avatars.cjs');
 const {createCrmService}=require('./lib/crm.cjs');
 const {createAutomationService}=require('./lib/automation.cjs');
 const {createScheduler}=require('./lib/scheduler.cjs');
+const {createAgendaService}=require('./lib/agenda.cjs');
 const {prepareForward}=require('./lib/forwarding.cjs');
 const {createKnowledgeRoutes}=require('./lib/knowledge-routes.cjs');
 const {createAssistantService}=require('./lib/assistant.cjs');
@@ -167,6 +168,7 @@ function createWhatsAppServer(options={}) {
     const crm=createCrmService({store}),automation=createAutomationService({store,client,humanizer}),groupPresentation=createGroupPresentation({store});
     const triggers=createTriggerService({store,client,now,humanizer});
     const scheduler=createScheduler({store,client,now});
+    const agenda=createAgendaService({store,client,now});
     const team=createTeamService({store,client,ai:extra.services.ai,now});
     const requests=new Map(),chatDelta=createChatDelta();
     let events=null;
@@ -245,7 +247,7 @@ function createWhatsAppServer(options={}) {
       if(stopped) return Promise.resolve();
       if(replyTick) {pollAgain=true;return replyTick;}
       lastPoll=Date.now();
-      replyTick=(async()=>{await voice.tick();await triggers.tick({wait:false});await automation.tick({wait:false});await assistant.tick({wait:false});await team.tick();await sales.tick();await followUp.tick();})().catch(()=>{}).finally(()=>{replyTick=null;if(pollAgain) {pollAgain=false;pollReplies();}});
+      replyTick=(async()=>{await agenda.tick();await voice.tick();await triggers.tick({wait:false});await automation.tick({wait:false});await assistant.tick({wait:false});await team.tick();await sales.tick();await followUp.tick();})().catch(()=>{}).finally(()=>{replyTick=null;if(pollAgain) {pollAgain=false;pollReplies();}});
       return replyTick;
     };
     // Com eventos chegando, a consulta periódica vira reserva (a cada 15 s); cada mensagem nova dispara o ciclo na hora.
@@ -261,10 +263,10 @@ function createWhatsAppServer(options={}) {
         housekeeping().catch(()=>{});
       }
     };
-    const stop=()=>{stopped=true;clearTimeout(eventTimer);events?.stop();voice.stop();team.stop();triggers.stop();automation.stop();scheduler.stop();assistant.stop();};
+    const stop=()=>{stopped=true;clearTimeout(eventTimer);events?.stop();voice.stop();team.stop();triggers.stop();automation.stop();scheduler.stop();agenda.stop();assistant.stop();};
     // Ao fechar, espera o ciclo em andamento e as transcrições: nada grava depois que o PostgreSQL fecha.
-    const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),assistant.idle(),sales.idle(),followUp.idle(),transcriptions.idle()]);};
-    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom,withEffectiveUnread,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
+    const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),agenda.idle(),assistant.idle(),sales.idle(),followUp.idle(),transcriptions.idle()]);};
+    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,agenda,team,chatDelta,sendOnce,messaging,assertPinRoom,withEffectiveUnread,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
   }
   const runtimes=new Map(accounts.list().map(account=>[account.id,createAccountRuntime(account)]));
   async function accountList() {
@@ -304,7 +306,7 @@ function createWhatsAppServer(options={}) {
         if(asset.immutable) res.setHeader('Cache-Control','public, max-age=31536000, immutable');
         res.writeHead(200,{'Content-Type':asset.type,...(asset.headers || {})});return res.end(content);
       }
-      if(req.method==='GET' && ['/','/index.html','/assets/app.js','/assets/pages.js','/assets/app.css','/assets/features.js','/assets/features.css','/assets/avatars.js','/assets/avatars.css','/assets/schedule.js','/assets/schedule.css','/assets/triggers.js','/assets/triggers.css','/assets/messaging.css','/assets/conversation-media.js','/assets/pdf-viewer.js','/assets/whatsapp-plus.js','/assets/whatsapp-plus.css','/assets/voice.js','/assets/sales.js','/assets/sales.css','/assets/team.js','/assets/accounts.js','/assets/accounts.css','/assets/prospection.js','/assets/prospection.css','/assets/group-order.js','/assets/group-order.css','/assets/contact-media.js','/assets/contact-media.css'].includes(route)) {
+      if(req.method==='GET' && ['/','/index.html','/assets/app.js','/assets/pages.js','/assets/app.css','/assets/features.js','/assets/features.css','/assets/avatars.js','/assets/avatars.css','/assets/schedule.js','/assets/schedule.css','/assets/triggers.js','/assets/triggers.css','/assets/messaging.css','/assets/conversation-media.js','/assets/pdf-viewer.js','/assets/whatsapp-plus.js','/assets/whatsapp-plus.css','/assets/voice.js','/assets/sales.js','/assets/sales.css','/assets/team.js','/assets/accounts.js','/assets/accounts.css','/assets/prospection.js','/assets/prospection.css','/assets/group-order.js','/assets/group-order.css','/assets/contact-media.js','/assets/contact-media.css','/assets/agenda.js','/assets/agenda.css'].includes(route)) {
         const file=route.startsWith('/assets/')?route.split('/').pop():'index.html';let content=await fs.readFile(path.join(root,'public',file),'utf8');
         if(file==='index.html') content=content.replace('</head>',`<meta name="whatsapp-session" content="${token}">\n<meta name="whatsapp-accounts" content="${accounts.list().map(item=>item.id).join(',')}">\n</head>`);
         if(file==='index.html' && options.demo) content=content.replace('<body>','<body class="demo-mode"><div class="demo-banner" role="status">DEMO · Fictional contacts · No real WhatsApp connection</div>');
@@ -329,8 +331,13 @@ function createWhatsAppServer(options={}) {
       // A conta vem do cabeçalho X-WhatsApp-Account; sem ele, vale a primeira conta (a original).
       const chosen=req.headers['x-whatsapp-account'],runtime=runtimes.get(chosen===undefined?accounts.fallback().id:chosen);
       if(!runtime) return json(res,404,{error:'Conta não encontrada. Recarregue a página.'});
-      const {account,client,store,rules,transcriptions,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom}=runtime;
+      const {account,client,store,rules,transcriptions,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,agenda,team,chatDelta,sendOnce,messaging,assertPinRoom}=runtime;
       res.setHeader('X-WhatsApp-Account',account.id);
+      if(route==='/api/agenda' && req.method==='GET') return json(res,200,await agenda.read());
+      if(route==='/api/agenda/events' && req.method==='POST') return json(res,201,await agenda.create(await readBody(req)));
+      if(route==='/api/agenda/routine' && req.method==='PUT') return json(res,200,await agenda.saveRoutine(await readBody(req)));
+      const agendaEvent=route.match(/^\/api\/agenda\/events\/([a-zA-Z0-9_-]{8,100})$/);
+      if(agendaEvent && req.method==='DELETE') return json(res,200,await agenda.remove(agendaEvent[1]));
       if(route==='/api/prospection/drafts') return json(res,200,await prospectionDrafts({account,config:options.config,method:req.method,input:req.method==='PATCH'?await readBody(req):undefined,fetchImpl:options.prospectionFetch}));
       if(route==='/api/accounts' && req.method==='GET') return json(res,200,await accountList());
       if(route==='/api/accounts' && req.method==='POST') {

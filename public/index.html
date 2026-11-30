@@ -38,6 +38,8 @@
   <script defer src="/assets/voice.js"></script>
   <link rel="stylesheet" href="/assets/sales.css">
   <script defer src="/assets/sales.js"></script>
+  <link rel="stylesheet" href="/assets/agenda.css">
+  <script defer src="/assets/agenda.js"></script>
   <script defer src="/assets/team.js"></script>
 </head>
 <body>
@@ -92,6 +94,7 @@
       <button id="account-switcher" class="account-switcher" type="button" aria-haspopup="dialog" aria-label="Trocar ou adicionar conta do WhatsApp"><i id="account-dot" class="dot"></i><span><strong id="account-name">Conta do WhatsApp</strong><small id="account-state">Verificando…</small></span><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></button>
       <div class="sidebar-search"><button id="global-search-open" class="nav-item" type="button" aria-label="Buscar em todo o sistema" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Buscar em tudo</span><kbd>Ctrl K</kbd></button><button id="refresh-top" class="icon-button" type="button" title="Atualizar" aria-label="Atualizar"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
       <nav id="main-navigation" class="main-nav" aria-label="Navegação da central">
+        <button id="nav-agenda" class="nav-item" type="button"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Agenda</span><small id="nav-agenda-count">—</small></button>
         <button id="nav-overview" class="nav-item active" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>Dashboard</span></button>
         <button id="nav-conversations" class="nav-item" type="button"><svg class="icon" aria-hidden="true"><use href="#i-messages"/></svg><span>Conversas</span><small id="nav-chat-count">—</small></button>
         <button id="nav-prospection" class="nav-item" type="button"><svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg><span>Prospecção</span></button>
@@ -305,6 +308,28 @@
             <label class="switch"><input id="survey-enabled" type="checkbox"><span>Pesquisa de satisfação ao concluir (enquete do WhatsApp, no máximo uma por dia por contato)</span></label>
             <label class="field">Pergunta<input id="survey-question" maxlength="255"></label><p class="muted small" id="survey-options"></p>
             <p id="automations-status" class="form-status" role="status" aria-live="polite"></p><div class="form-actions"><button id="team-save-automations" class="button primary" type="button">Salvar automações</button></div></section>
+        </div>
+      </section>
+      <section id="page-agenda" class="page" hidden aria-labelledby="agenda-title">
+        <div class="page-head"><div><p class="eyebrow">SEU TEMPO, ORGANIZADO</p><h1 id="agenda-title">Agenda</h1><p>Compromissos do grupo Agenda e sua rotina em um só lugar.</p></div><button id="agenda-refresh" class="button secondary" type="button">Atualizar agenda</button></div>
+        <div class="agenda-guide"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><div><strong>Envie uma mensagem no grupo Agenda</strong><p>“Dentista amanhã às 14h”, “Reunião 02/12 às 10h por 30 minutos” ou “Pagar boleto urgente sexta às 9h”. A Central marca e responde no grupo. Duração padrão: 1 hora; prioridade padrão: média (use “prioridade baixa/alta” ou “urgente”). Horário de Brasília.</p><small id="agenda-group-status">O grupo deve se chamar Agenda. Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.</small></div></div>
+        <p id="agenda-status" class="muted" role="status" aria-live="polite"></p>
+        <div class="agenda-layout">
+          <div class="agenda-main">
+            <section class="panel pad agenda-upcoming-panel" aria-labelledby="agenda-upcoming-title"><div class="agenda-card-head"><div><p class="eyebrow">HOJE, AMANHÃ E DEPOIS</p><h2 id="agenda-upcoming-title">Próximos 3 dias</h2></div><span id="agenda-upcoming-count" class="badge">0</span></div><div id="agenda-upcoming" class="agenda-events"></div></section>
+            <section class="panel pad agenda-calendar-panel" aria-labelledby="agenda-month-title">
+              <div class="agenda-card-head"><h2 id="agenda-month-title">Calendário</h2><div class="agenda-month-nav"><button id="agenda-prev-month" class="icon-button" type="button" aria-label="Mês anterior">‹</button><button id="agenda-today" class="text-button" type="button">Hoje</button><button id="agenda-next-month" class="icon-button" type="button" aria-label="Próximo mês">›</button></div></div>
+              <div class="agenda-weekdays" aria-hidden="true"><span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span></div>
+              <div id="agenda-calendar" class="agenda-calendar" role="grid" aria-labelledby="agenda-month-title"></div>
+              <div class="agenda-legend" aria-hidden="true"><span class="priority-dot low"></span>Baixa<span class="priority-dot medium"></span>Média<span class="priority-dot high"></span>Alta<span class="priority-dot urgent"></span>Urgente</div>
+              <div class="agenda-card-head agenda-day-head"><h3 id="agenda-day-title">Dia selecionado</h3><span id="agenda-day-count" class="badge">0</span></div>
+              <div id="agenda-day-events" class="agenda-events"></div>
+            </section>
+          </div>
+          <div class="agenda-side">
+            <section class="panel pad agenda-routine" aria-labelledby="agenda-routine-title"><p class="eyebrow">UM DIA DE CADA VEZ</p><h2 id="agenda-routine-title">Rotina padrão do dia</h2><p class="muted">Guarde seus horários e hábitos para cada tipo de dia.</p><form id="agenda-routine-form"><label class="field">Tipo de dia<select id="agenda-routine-kind"><option value="weekday">Dia de semana</option><option value="weekend">Fim de semana</option></select></label><label class="field">Sua rotina<textarea id="agenda-routine-text" rows="7" maxlength="10000" placeholder="08:00 — Café da manhã&#10;09:00 — Trabalho&#10;18:00 — Exercício"></textarea></label><button id="agenda-routine-save" type="submit" class="button secondary">Salvar rotina</button><p id="agenda-routine-status" class="muted" role="status" aria-live="polite"></p></form></section>
+            <section class="panel pad" aria-labelledby="agenda-new-title"><h2 id="agenda-new-title">Novo compromisso</h2><form id="agenda-event-form"><label class="field">Título<input id="agenda-event-title" required maxlength="200" placeholder="Ex.: Consulta médica"></label><label class="field">Data e horário de Brasília<input id="agenda-event-start" type="datetime-local" required></label><label class="field">Duração em minutos<input id="agenda-event-duration" type="number" min="1" max="1440" step="1" value="60" required></label><label class="field">Prioridade<select id="agenda-event-priority"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option><option value="urgent">Urgente</option></select></label><button id="agenda-event-save" class="button primary" type="submit">Adicionar compromisso</button><p id="agenda-event-status" class="muted" role="status" aria-live="polite"></p></form></section>
+          </div>
         </div>
       </section>
       <section id="page-sales" class="page" hidden aria-labelledby="sales-title">
