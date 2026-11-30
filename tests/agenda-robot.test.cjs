@@ -65,6 +65,16 @@ test('cancelar e remarcar pelo grupo, com pedido de detalhe quando há vários',
   assert.deepEqual(events.map(event=>[event.title,local(event.start)]),[['Academia','01/12, 19:00'],['Dentista','03/12, 16:00']]);
   const before=f.sends.length;await f.service.tick();assert.equal(f.sends.length,before,'as respostas da Central não são lidas de novo');
 });
+test('mensagens em partes se juntam e os formatos do dia a dia funcionam',async t=>{
+  const f=await fixture(t);
+  assert.match(await f.say('hoje'),/Informe o horário/);
+  assert.match(await f.say('18h'),/O que será marcado/);
+  assert.match(await f.say('prospecção'),/✅ Agendado: Prospecção[\s\S]*30\/11\/2026, 18:00/);
+  assert.match(await f.say('Dentista amanhã'),/Informe o horário/);
+  assert.match(await f.say('14h'),/✅ Agendado: Dentista[\s\S]*01\/12\/2026, 14:00/);
+  for(const [text,at] of [['entregar documentos amanha 9 h','09:00'],['amanha 10 e meia banco','10:30'],['dentista amanhã 16:30hs','16:30'],['academia amanha 7 da manha','07:00'],['ir na erasmo braga amanha as 08:30h','08:30']]) assert.match(await f.say(text),new RegExp('✅ Agendado[\\s\\S]*01/12/2026, '+at),text);
+  assert.equal((await f.service.read()).events.length,7);
+});
 test('IA ligada cria vários compromissos e o robô assume quando ela falha',async t=>{
   let fail=false,lastSystem='';
   const ai={config:async()=>({configured:true}),complete:async({system})=>{lastSystem=system;if(fail) throw new Error('timeout');return JSON.stringify({acao:'criar',compromissos:[{titulo:'Dentista',data:'2026-12-01',hora:'14:00',duracaoMinutos:60,prioridade:'alta'},{titulo:'Academia',data:'2026-12-01',hora:'18:00',duracaoMinutos:90,prioridade:'media'}]});}};
