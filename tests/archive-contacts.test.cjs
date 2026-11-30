@@ -115,6 +115,29 @@ test('fixadas: a central mostra as mesmas do WhatsApp e fixar pela central fixa 
   assert.deepEqual(pins.at(-1),{chat:group,pinned:true});
 });
 
+test('não lidas: reações depois da leitura não contam e grupo aberto na central fica lido',async t=>{
+  const group='120363123@g.us',other='120363456@g.us',at=1793200000;
+  const msg=(jid,id,ts,message,status='DELIVERY_ACK',participant)=>({key:{id,remoteJid:jid,fromMe:false,...(participant?{participant}:{})},message,messageTimestamp:ts,status,messageType:Object.keys(message)[0]});
+  const histories={
+    [group]:[msg(group,'g3',at+20,{conversation:'Nova'},'DELIVERY_ACK',jidOf(9)),msg(group,'g2',at+10,{conversation:'Outra'},'DELIVERY_ACK',jidOf(9)),msg(group,'g1',at,{conversation:'Lida'},'READ',jidOf(9))],
+    [other]:[msg(other,'r2',at+30,{reactionMessage:{key:{id:'o1'},text:'👍'}}),msg(other,'r1',at+20,{reactionMessage:{key:{id:'o1'},text:'❤️'}}),msg(other,'o1',at,{conversation:'Lida no celular'},'READ',jidOf(8))],
+    [jidOf(1)]:[msg(jidOf(1),'p2',at+10,{reactionMessage:{key:{id:'p1'},text:'😂'}}),msg(jidOf(1),'p1',at+5,{conversation:'Nova de verdade'})]
+  };
+  const row=(jid,unread)=>({remoteJid:jid,pushName:'X',unreadCount:unread,lastMessage:histories[jid][0]});
+  let groupUnread=2;
+  const {call,server}=await serverWith(t,{
+    '/findChats/':()=>[row(group,groupUnread),row(other,2),row(jidOf(1),2)],'/findContacts/':[],
+    '/findMessages/':input=>({messages:{total:3,pages:1,currentPage:1,records:histories[input.where.key.remoteJid] || []}})
+  });
+  const unread=async()=>Object.fromEntries((await call('/api/chats')).body.map(chat=>[chat.jid,chat.unread]));
+  assert.deepEqual(await unread(),{[group]:2,[other]:0,[jidOf(1)]:1},'reações não contam; mensagem de verdade conta');
+  assert.equal((await call('/api/read','POST',{jid:group,keys:[],lastSeenId:'g3'})).status,200);
+  assert.equal((await unread())[group],0,'grupo aberto na central fica lido');
+  assert.equal((await call('/api/read','POST',{jid:group,keys:[{id:'g3',remoteJid:group,fromMe:false}]})).status,422,'grupo não envia confirmação ao WhatsApp');
+  histories[group].unshift(msg(group,'g4',at+40,{conversation:'Chegou depois'},'DELIVERY_ACK',jidOf(9)));groupUnread=3;server.invalidateChats();
+  assert.equal((await call('/api/chats')).body.find(chat=>chat.jid===group).unread,1,'mensagem nova depois da leitura volta a contar');
+});
+
 test('contatos: agenda e conversas juntas, sem duplicar telefone e identificador privado, com busca e páginas',async t=>{
   const {call}=await serverWith(t,{
     '/findChats/':[chatRow(lid,'Ana LID',1793200100,jidOf(1)),chatRow(jidOf(2),'Bruno',1793200000)],

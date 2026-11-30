@@ -42,6 +42,8 @@ function currentBuild() {if(Date.now()-diskBuild.at>15_000) {try {diskBuild={id:
 const contactDefault=()=>({status:'open',labels:[],notes:[]});
 const normalizeText=text=>String(text).normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('pt-BR');
 const GROUP_ARCHIVE_SNAPSHOT_MAX_AGE=5*60_000;
+// Mensagens que não deixam a conversa não lida no WhatsApp.
+const NOT_UNREAD=new Set(['reaction','poll_vote','system','deleted']);
 // Arquivada: vale o registro mais recente entre o WhatsApp (extensão local) e o que foi feito pela central.
 // Com "Manter conversas arquivadas" desligado no WhatsApp, uma mensagem depois de arquivar tira a conversa das arquivadas.
 function archivedOf(chat,contacts,remote,groupState) {
@@ -168,6 +170,37 @@ function createWhatsAppServer(options={}) {
     const team=createTeamService({store,client,ai:extra.services.ai,now});
     const requests=new Map(),chatDelta=createChatDelta();
     let events=null;
+    // Não lidas: a Evolution conta toda mensagem recebida sem confirmação de leitura, inclusive reações, votos e avisos,
+    // que o WhatsApp nunca confirma. Para as conversas com contador, conta só mensagens de verdade depois da última
+    // leitura (a do WhatsApp ou a feita na central). Guardado até chegar mensagem nova ou nova leitura.
+    const unreadCache=new Map();
+    async function effectiveUnread(chat,contacts) {
+      const reported=Number(chat.unread) || 0,last=chat.lastMessage;
+      if(reported<=0 || !last?.id) return reported;
+      // Lidas na central: a última mensagem vista e as confirmadas ao abrir a conversa.
+      const seen=new Set([chat.jid,...(chat.aliasJids || [])].flatMap(id=>{const state=contacts?.[id]?.readState;return [state?.lastSeenId,...(state?.messageIds || [])];}).filter(Boolean));
+      const key=`${last.id}|${reported}|${seen.size}|${[...seen].at(-1) || ''}`,cached=unreadCache.get(chat.jid);
+      if(cached?.key===key) return cached.value;
+      let value=reported;
+      try {
+        const {messages}=await client.messages(chat.jid,1);
+        // Sem a última mensagem na página (lista desatualizada), não há como recalcular: vale o contador.
+        if(!messages.some(message=>message.id===last.id)) return reported;
+        const incoming=messages.filter(message=>!message.fromMe);
+        const readAt=Math.max(0,...incoming.filter(message=>seen.has(message.id) || ['READ','PLAYED',4,5].includes(message.status)).map(message=>message.timestamp || 0));
+        const pending=incoming.filter(message=>(message.timestamp || 0)>readAt && !NOT_UNREAD.has(message.type)).length;
+        // Página cheia de mensagens novas: o contador da Evolution continua valendo.
+        value=pending>=messages.length?reported:Math.min(reported,pending);
+      } catch {return reported;}
+      unreadCache.set(chat.jid,{key,value});
+      if(unreadCache.size>2000) unreadCache.delete(unreadCache.keys().next().value);
+      return value;
+    }
+    async function withEffectiveUnread(chats,contacts) {
+      const pending=chats.filter(chat=>Number(chat.unread)>0);
+      for(let i=0;i<pending.length;i+=6) await Promise.all(pending.slice(i,i+6).map(async chat=>{chat.unread=await effectiveUnread(chat,contacts);}));
+      return chats;
+    }
     // A leitura completa também corrige mudanças de arquivo que não chegaram por evento.
     let archiveSnapshotJob=null,archiveSnapshotRetryAt=0;
     function autoArchiveSnapshot(meta) {
@@ -231,7 +264,7 @@ function createWhatsAppServer(options={}) {
     const stop=()=>{stopped=true;clearTimeout(eventTimer);events?.stop();voice.stop();team.stop();triggers.stop();automation.stop();scheduler.stop();assistant.stop();};
     // Ao fechar, espera o ciclo em andamento e as transcrições: nada grava depois que o PostgreSQL fecha.
     const idle=async()=>{if(replyTick) await replyTick;await Promise.all([voice.idle(),team.idle(),triggers.idle(),automation.idle(),scheduler.idle(),assistant.idle(),sales.idle(),followUp.idle(),transcriptions.idle()]);};
-    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
+    return {account,client,store,rules,transcriptions,voice,assistant,sales,followUp,avatars,crm,automation,groupPresentation,triggers,scheduler,team,chatDelta,sendOnce,messaging,assertPinRoom,withEffectiveUnread,housekeeping,pollReplies,scheduledPoll,autoArchiveSnapshot,events:()=>events?.status() || null,start,stop,idle};
   }
   const runtimes=new Map(accounts.list().map(account=>[account.id,createAccountRuntime(account)]));
   async function accountList() {
@@ -385,6 +418,7 @@ function createWhatsAppServer(options={}) {
           const read=last && seen && (seen.lastSeenId===last.id || seen.messageIds?.includes(last.id));
           const pin=pinnedOf(chat,data.contacts,archived);
           return {...chat,...contactDefault(),...contact,...(pin?{pinned:pin.pinned,pinnedAt:pin.pinnedAt}:{}),archived:archivedOf(chat,data.contacts,archived,data.groupPresentation),locked:lockedOf(chat,archived),...(since!==undefined?{waitingSince:since}:{}),...(read?{unread:0}:{})};});
+        await runtime.withEffectiveUnread(chats,data.contacts);
         // delta=1: a tela recebe só as conversas alteradas desde a versão que já tem.
         if(url.searchParams.get('delta')==='1') return json(res,200,chatDelta.diff(chats.sort((a,b)=>(b.lastMessage?.timestamp || 0)-(a.lastMessage?.timestamp || 0)),url.searchParams.get('since')));
         return json(res,200,chats.filter(chat=>(!search || `${chat.name} ${chat.jid} ${chat.labels.join(' ')}`.toLocaleLowerCase('pt-BR').includes(search)) && (url.searchParams.get('unread')!=='1' || chat.unread>0) && (!url.searchParams.get('status') || chat.status===url.searchParams.get('status'))).sort((a,b)=>(b.lastMessage?.timestamp || 0)-(a.lastMessage?.timestamp || 0)));
@@ -458,7 +492,8 @@ function createWhatsAppServer(options={}) {
       }
       if(req.method==='POST' && route==='/api/resolve-phone') {const input=await readBody(req);return json(res,200,await client.resolvePhone(input.phone));}
       if(req.method==='POST' && route==='/api/read') {
-        const input=await readBody(req),jid=assertJid(input.jid);
+        // Grupo: a leitura fica registrada só na central (a Evolution não envia a confirmação de grupo com o participante).
+        const input=await readBody(req),jid=groupJid(input.jid) && Array.isArray(input.keys) && !input.keys.length?input.jid:assertJid(input.jid);
         if(!Array.isArray(input.keys) || input.keys.length>100 || input.keys.some(key=>!key || typeof key.id!=='string' || key.id.length>200 || key.fromMe!==false || key.remoteJid!==jid)) throw new ApiError('Mensagens de leitura inválidas.',422);
         if(input.lastSeenId!==undefined && (typeof input.lastSeenId!=='string' || input.lastSeenId.length>200)) throw new ApiError('Mensagem de leitura inválida.',422);
         if(input.keys.length) await client.read(jid,input.keys);

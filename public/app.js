@@ -905,7 +905,15 @@
     if(!older && knownIds.size && result.messages.length && !result.messages.some(message=>knownIds.has(message.id))) page=1;
     const changed=mergeMessages(result.messages);if(older) page=result.page;pages=result.pages;
     if(changed || !historyLoaded || older) {renderMessages(older,!historyLoaded);historyLoaded=true;}
-    if(selected.isGroup) return;
+    if(selected.isGroup) {
+      // Grupo: abrir com a última mensagem à vista registra a leitura na central e zera o contador.
+      const lastSeenId=!older && result.messages.some(message=>message.id===selected?.lastMessage?.id)?selected.lastMessage.id:undefined;
+      if(lastSeenId && document.visibilityState==='visible' && !readIds.has(jid+'|seen|'+lastSeenId)) {
+        readIds.add(jid+'|seen|'+lastSeenId);
+        api('/read','POST',{jid,keys:[],lastSeenId}).then(()=>{const chat=chats.find(item=>item.jid===jid);if(chat?.unread>0) {chat.unread=0;renderChats();}}).catch(()=>readIds.delete(jid+'|seen|'+lastSeenId));
+      }
+      return;
+    }
     // Áudio novo pode já estar na fila da transcrição automática: busca o estado para mostrar o texto quando ficar pronto.
     if(changed && historyLoaded && result.messages.some(message=>message.type==='audio' && !latestKnownTranscription(jid,message.id))) loadTranscriptions(jid,version).catch(()=>{});
     const unread=result.messages.filter(message=>!message.fromMe && message.key?.fromMe===false && message.key.remoteJid===jid && !readIds.has(jid+'|'+message.id));
