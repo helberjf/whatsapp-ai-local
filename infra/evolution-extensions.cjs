@@ -253,7 +253,7 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
     if(!id) return fail(response,503,'O WhatsApp precisa estar conectado.');
     try {
       observe(service);const meta=archiveMeta(service);
-      return response.status(200).json({extensionVersion:2,archiveSync:true,snapshot:true,groupArchiveSync:true,lockSync:true,pinSync:true,pinsSnapshotAt:meta.pinsSnapshotAt || null,groupsSnapshotAt:meta.groupsSnapshotAt || null,snapshotAt:meta.snapshotAt || null,unarchiveChats:unarchiveSetting(service),chats:archives()[id] || {}});
+      return response.status(200).json({extensionVersion:2,archiveSync:true,snapshot:true,groupArchiveSync:true,lockSync:true,pinSync:true,groupCreate:true,pinsSnapshotAt:meta.pinsSnapshotAt || null,groupsSnapshotAt:meta.groupsSnapshotAt || null,snapshotAt:meta.snapshotAt || null,unarchiveChats:unarchiveSetting(service),chats:archives()[id] || {}});
     }
     catch {return fail(response,503,'Não foi possível ler as conversas arquivadas.');}
   };}
@@ -333,6 +333,19 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
       return response.status(200).json({groups});
     } catch {return fail(response,502,'Não foi possível consultar os grupos no WhatsApp.');}
   };}
+  // Cria um grupo pela central. Diferente da rota padrão, aceita grupo só com o dono (ex.: o grupo Agenda).
+  function groupCreateHandler(controller) {return async(request,response)=>{
+    const {subject,participants=[]}=request.body || {};
+    const name=typeof subject==='string'?subject.trim():'';
+    if(!name || name.length>100 || !Array.isArray(participants) || participants.length>256 || !participants.every(individual) || new Set(participants).size!==participants.length) return fail(response,422,'Informe um nome de até 100 caracteres e participantes válidos.');
+    const service=serviceFor(controller,request);
+    if(typeof service?.client?.groupCreate!=='function') return fail(response,503,'O WhatsApp precisa estar conectado.');
+    try {
+      const created=await service.client.groupCreate(name,participants);
+      if(!group(created?.id)) throw new Error('missing id');
+      return response.status(201).json({id:created.id,subject:created.subject || name});
+    } catch {return fail(response,502,'O WhatsApp não confirmou a criação do grupo.');}
+  };}
   function listsHandler(controller) {return async(request,response)=>{
     const socket=serviceFor(controller,request)?.client;
     if(typeof socket?.query!=='function' || typeof socket.authState?.keys?.get!=='function') return fail(response,503,'O WhatsApp precisa estar conectado.');
@@ -406,7 +419,7 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
         error:missingKey?'O WhatsApp ainda não enviou as chaves para ler as arquivadas deste aparelho. Deixe conectado alguns minutos e tente de novo.':'O WhatsApp não respondeu à leitura das arquivadas.'});
     }
   };}
-  return {expirationFor,capabilityHandler,ephemeralHandler,archivedHandler,archiveSnapshotHandler,archiveSnapshot,groupsHandler,listsHandler,pinHandler,observe,rememberArchive,rememberPin,viewOnceHandler,historyRecoveryHandler};
+  return {expirationFor,capabilityHandler,ephemeralHandler,archivedHandler,archiveSnapshotHandler,archiveSnapshot,groupsHandler,groupCreateHandler,listsHandler,pinHandler,observe,rememberArchive,rememberPin,viewOnceHandler,historyRecoveryHandler};
 }
 function patchBundle(source,version) {
   if(version!=='2.3.7') throw new Error('Unsupported Evolution version; expected 2.3.7.');
@@ -421,7 +434,7 @@ function patchBundle(source,version) {
   if([route,send,events,media,upsertStart,upsertEnd].some(anchor=>source.split(anchor).length!==2)) throw new Error('Evolution extension patch anchors must each occur exactly once.');
   if(source.split(historyStatus).length!==3) throw new Error('Evolution history status anchors changed.');
   const extension='require("/evolution/local/evolution-extensions.cjs")';
-  const patched=source.replace(route,`.get(this.routerPath("localCapabilities"),...e,${extension}.capabilityHandler(Y)).get(this.routerPath("localArchived"),...e,${extension}.archivedHandler(Y)).get(this.routerPath("localGroups"),...e,${extension}.groupsHandler(Y)).get(this.routerPath("localLists"),...e,${extension}.listsHandler(Y)).post(this.routerPath("localArchivedSnapshot"),...e,${extension}.archiveSnapshotHandler(Y)).post(this.routerPath("localPin"),...e,${extension}.pinHandler(Y)).post(this.routerPath("localHistoryRecovery"),...e,${extension}.historyRecoveryHandler(Y)).post(this.routerPath("updateEphemeral"),...e,${extension}.ephemeralHandler(Y)).post(this.routerPath("sendViewOnce"),...e,${extension}.viewOnceHandler(Y))`+route).replace(send,`l=await this.sendMessage(r,t,u,a,c,null,${extension}.expirationFor(this,r),m)`).replace(events,`eventHandler(){${extension}.observe(this);this.client.ev.process(`).replace(media,`if(${extension}.isViewOnce(n))throw"Mídia de visualização única";`+media)
+  const patched=source.replace(route,`.get(this.routerPath("localCapabilities"),...e,${extension}.capabilityHandler(Y)).get(this.routerPath("localArchived"),...e,${extension}.archivedHandler(Y)).get(this.routerPath("localGroups"),...e,${extension}.groupsHandler(Y)).post(this.routerPath("localGroupCreate"),...e,${extension}.groupCreateHandler(Y)).get(this.routerPath("localLists"),...e,${extension}.listsHandler(Y)).post(this.routerPath("localArchivedSnapshot"),...e,${extension}.archiveSnapshotHandler(Y)).post(this.routerPath("localPin"),...e,${extension}.pinHandler(Y)).post(this.routerPath("localHistoryRecovery"),...e,${extension}.historyRecoveryHandler(Y)).post(this.routerPath("updateEphemeral"),...e,${extension}.ephemeralHandler(Y)).post(this.routerPath("sendViewOnce"),...e,${extension}.viewOnceHandler(Y))`+route).replace(send,`l=await this.sendMessage(r,t,u,a,c,null,${extension}.expirationFor(this,r),m)`).replace(events,`eventHandler(){${extension}.observe(this);this.client.ev.process(`).replace(media,`if(${extension}.isViewOnce(n))throw"Mídia de visualização única";`+media)
     .replace('console.log("received on-demand history sync, messages=",e)','console.log("received on-demand history sync, count=",e.length)');
   // Um erro ao gravar uma mensagem não pode descartar as seguintes no mesmo lote do WhatsApp.
   const withHistoryStatus=patched.replaceAll(historyStatus,'source:!0,contextInfo:!0,status:!0,MessageUpdate:{select:{status:!0}}')

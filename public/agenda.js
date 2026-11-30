@@ -68,6 +68,7 @@
   function renderRoutine() {$('agenda-routine-kind').value=kind;$('agenda-routine-text').value=drafts.has(kind)?drafts.get(kind):routines[kind];}
   function groups() {
     const matches=C.chats().filter(chat=>chat.isGroup && String(chat.name || '').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()==='agenda');
+    $('agenda-create-group').hidden=matches.length>0 || C.connection()?.state!=='connected';
     $('agenda-group-status').textContent=matches.length?`${matches.length===1?'Grupo Agenda encontrado.':matches.length+' grupos Agenda encontrados.'} Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.`:'Crie um grupo chamado Agenda no WhatsApp. Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.';
   }
   function refresh() {
@@ -80,6 +81,15 @@
   C.hooks.view.push(view=>{visible=view==='page-agenda';if(visible) {selectedDay=dateKey(Date.now());month=selectedDay.slice(0,7);if(loaded) render();refresh();}poll();});
   C.hooks.sync.push(()=>{if(visible) groups();});
   $('agenda-refresh').addEventListener('click',refresh);
+  $('agenda-create-group').addEventListener('click',async()=>{
+    const button=$('agenda-create-group');if(button.disabled) return;button.disabled=true;status('agenda-status','Criando o grupo Agenda no WhatsApp…');
+    try {
+      const group=await api('/agenda/group','POST');
+      status('agenda-status',group.created?'Grupo Agenda criado no seu WhatsApp. Envie seus compromissos por lá.':'O grupo Agenda já existe no seu WhatsApp.');
+      button.hidden=true;$('agenda-group-status').textContent='Grupo Agenda encontrado. Mensagens enviadas pelo celular com a Central fechada são agendadas quando ela abrir.';
+      C.sync?.(true);
+    } catch(error) {status('agenda-status',error.message,true);}finally {button.disabled=false;}
+  });
   $('agenda-prev-month').addEventListener('click',()=>{month=addDays(month+'-01',-1).slice(0,7);renderCalendar();});
   $('agenda-next-month').addEventListener('click',()=>{month=addDays(month+'-28',7).slice(0,7);renderCalendar();});
   $('agenda-today').addEventListener('click',()=>{selectedDay=dateKey(Date.now());month=selectedDay.slice(0,7);renderCalendar();});

@@ -1162,7 +1162,15 @@
   }
   $('composer').addEventListener('submit',sendMessage);
   $('voice-text-form').addEventListener('submit',sendMessage);
-  $('new-chat').addEventListener('click',()=>{$('new-error').textContent='';$('new-dialog').showModal();});
+  let groupRequest=null;
+  $('new-group-form').addEventListener('input',()=>{groupRequest=null;$('new-group-error').textContent='';});
+  $('new-group-form').addEventListener('submit',async event=>{
+    event.preventDefault();const button=$('new-group-save');if(button.disabled) return;button.disabled=true;groupRequest ||= crypto.randomUUID();
+    const phones=$('new-group-phones').value.split(/[\n,;]+/).map(value=>value.trim()).filter(Boolean);
+    try {const group=await api('/groups','POST',{subject:$('new-group-name').value,phones,requestId:groupRequest});groupRequest=null;$('new-group-form').reset();$('new-dialog').close();notice('Grupo '+group.name+' criado.',true);await selectChat({...group,status:'open',labels:[],unread:0});}
+    catch(error) {$('new-group-error').textContent=error.message;}finally {button.disabled=false;}
+  });
+  $('new-chat').addEventListener('click',()=>{$('new-error').textContent='';$('new-group-error').textContent='';$('new-dialog').showModal();});
   $('new-form').addEventListener('submit',async event=>{
     event.preventDefault();const button=event.submitter;button.disabled=true;
     try {const chat=await api('/resolve-phone','POST',{phone:$('new-phone').value});$('new-dialog').close();await selectChat({...chat,status:'open',labels:[],unread:0});}catch(error) {$('new-error').textContent=error.message;}finally {button.disabled=false;}

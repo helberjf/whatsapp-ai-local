@@ -497,6 +497,15 @@ function createWhatsAppServer(options={}) {
         const note={id:randomUUID(),text,at:new Date().toISOString()};
         await store.update(data=>{const contact=data.contacts[jid]={...contactDefault(),...data.contacts[jid]};contact.notes.unshift(note);});return json(res,201,note);
       }
+      if(req.method==='POST' && route==='/api/groups') {
+        const input=await readBody(req),phones=input.phones ?? [];
+        if(!Array.isArray(phones) || phones.length>256 || !phones.every(phone=>typeof phone==='string' && phone.length<=25)) throw new ApiError('Informe até 256 telefones válidos.',422);
+        return json(res,201,await sendOnce({requestId:input.requestId,subject:input.subject,phones},async()=>{
+          const participants=[...new Set((await Promise.all(phones.map(phone=>client.resolvePhone(phone)))).map(chat=>chat.jid))];
+          return client.createGroup(input.subject,participants);
+        }));
+      }
+      if(req.method==='POST' && route==='/api/agenda/group') return json(res,201,await agenda.createGroup());
       if(req.method==='POST' && route==='/api/resolve-phone') {const input=await readBody(req);return json(res,200,await client.resolvePhone(input.phone));}
       if(req.method==='POST' && route==='/api/read') {
         // Grupo: a leitura fica registrada só na central (a Evolution não envia a confirmação de grupo com o participante).
