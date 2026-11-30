@@ -37,6 +37,11 @@ test('robô entende as formas comuns de escrever um compromisso',()=>{
     assert.ok(event && !event.error,text+' → '+JSON.stringify(event));
     assert.equal(local(event.start),start,text);assert.equal(event.durationMinutes,minutes,text);assert.equal(event.title,title,text);
   }
+  // Data sem ano: este ano; já passada, ano que vem; passada há poucos dias, avisa que já passou.
+  assert.equal(local(parseAgendaMessage('Médico 05/12 às 9h',{now:NOW}).start),'05/12, 09:00');
+  assert.equal(parseAgendaMessage('Médico 10/01 às 9h',{now:NOW}).start.slice(0,4),'2027');
+  assert.equal(parseAgendaMessage('Viagem 20 de março às 6h',{now:NOW}).start.slice(0,4),'2027');
+  assert.match(parseAgendaMessage('Médico 29/11 às 9h',{now:NOW}).error,/já passou/);
   assert.match(parseAgendaMessage('Dentista amanhã às 14h e academia às 18h',{now:NOW}).error,/um compromisso por mensagem/);
   assert.match(parseAgendaMessage('Treino amanhã de manhã',{now:NOW}).error,/horário exato/);
   assert.equal(parseAgendaMessage('Remarcar dentista para sexta 10h',{now:NOW}),null);
