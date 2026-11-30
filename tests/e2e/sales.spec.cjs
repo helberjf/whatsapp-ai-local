@@ -117,3 +117,75 @@ test('áudio do gatilho de primeiro contato é salvo como mensagem de voz gravad
   expect((await (await again).json()).rules.at(-1).messages[0].voice).toBeUndefined();
   await expect(page.locator('#triggers-list')).toContainText('Áudio: boas-vindas.ogg');
 });
+
+test('atendente agenda a conversa aberta, o cliente recebe a confirmação e o compromisso pode ser cancelado',async({page,demo})=>{
+  await openSales(page,demo);
+  await page.getByRole('button',{name:'Agendar',exact:true}).click();
+  await expect(page.locator('#sales-status')).toHaveText('Abra antes a conversa do cliente que será agendado.');
+  await page.locator('#nav-conversations').click();
+  await page.locator('#chat-list .chat-item').first().click();
+  await expect(page.locator('#message-text')).toBeVisible();
+  await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await page.getByRole('button',{name:'Agendar',exact:true}).click();
+  await expect(page.locator('#sales-status')).toHaveText('Escolha a data e a hora do compromisso.');
+  // Dois dias à frente, às 14:30 no horário local do navegador (São Paulo).
+  const day=new Date(Date.now()+2*86400_000),pad=value=>String(value).padStart(2,'0');
+  await page.locator('#sales-book-at').fill(`${day.getFullYear()}-${pad(day.getMonth()+1)}-${pad(day.getDate())}T14:30`);
+  await expect(page.getByLabel('Enviar confirmação ao cliente')).toBeChecked();
+  const dialogs=[];page.on('dialog',dialog=>{dialogs.push(dialog.message());dialog.accept();});
+  await page.getByRole('button',{name:'Agendar',exact:true}).click();
+  await expect(page.locator('#sales-status')).toHaveText('Compromisso marcado. Os lembretes saem automaticamente.');
+  expect(dialogs[0]).toMatch(/^Agendar .+ para .+14:30\? O cliente recebe a confirmação\.$/);
+  await expect(page.locator('#sales-appointments')).toContainText('marcado por você');
+  await expect(page.locator('#sales-log')).toContainText('pelo atendente.');
+  await expect(page.locator('#sales-book-at')).toHaveValue('');
+  await page.locator('#nav-conversations').click();
+  await expect(page.locator('#messages')).toContainText('✅ Agendado:');
+  await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await page.locator('#sales-appointments').getByRole('button',{name:'Cancelar'}).click();
+  await expect(page.locator('#sales-status')).toHaveText('Compromisso cancelado. Avise o cliente.');
+  expect(dialogs[1]).toBe('Cancelar este compromisso? O cliente não é avisado automaticamente.');
+  await expect(page.locator('#sales-appointments')).toContainText('Nenhum compromisso marcado.');
+});
+
+test('follow-up recusa horário invertido e guarda dias, horário e mensagens próprias',async({page,demo})=>{
+  await openSales(page,demo);
+  await expect(page.getByLabel('Esperar sem resposta (horas)')).toHaveValue('24');
+  await expect(page.getByLabel('1ª mensagem')).toHaveValue(/Passando para saber se ficou alguma dúvida/);
+  await page.locator('#followup-start').fill('19:00');await page.locator('#followup-end').fill('09:00');
+  await page.getByRole('button',{name:'Salvar follow-up'}).click();
+  await expect(page.locator('#followup-status')).toHaveText('O horário final precisa ser depois do inicial.');
+  await page.locator('#followup-start').fill('10:00');await page.locator('#followup-end').fill('17:30');
+  await page.getByLabel('1ª mensagem').fill('Oi{nome}, conseguiu ver a proposta?');
+  await page.getByLabel('2ª mensagem (opcional)').fill('');
+  await page.getByLabel('3ª mensagem (opcional)').fill('Oi{nome}! Último contato por aqui, combinado?');
+  await page.getByRole('button',{name:'Salvar follow-up'}).click();
+  await expect(page.locator('#followup-status')).toHaveText('Follow-up salvo.');
+  await page.reload();await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await expect(page.getByLabel('Retomar conversas sem resposta automaticamente')).not.toBeChecked();
+  await expect(page.locator('#followup-start')).toHaveValue('10:00');await expect(page.locator('#followup-end')).toHaveValue('17:30');
+  // Mensagens vazias somem: a terceira passa a ser a segunda.
+  await expect(page.getByLabel('1ª mensagem')).toHaveValue('Oi{nome}, conseguiu ver a proposta?');
+  await expect(page.getByLabel('2ª mensagem (opcional)')).toHaveValue('Oi{nome}! Último contato por aqui, combinado?');
+  await expect(page.getByLabel('3ª mensagem (opcional)')).toHaveValue('');
+  await expect(page.locator('#followup-log')).toBeVisible();
+});
+
+test('grupo de agenda salvo continua escolhido mesmo antes de os grupos carregarem',async({page,demo})=>{
+  // A demo não tem grupos: grava pela API, com o token da sessão da página, um grupo que ainda não apareceu na lista.
+  await openSales(page,demo);
+  const status=await page.evaluate(async()=>{
+    const headers={'X-WhatsApp-Token':document.querySelector('meta[name="whatsapp-session"]').content,'Content-Type':'application/json'};
+    const current=await (await fetch('/api/sales',{headers})).json();
+    return (await fetch('/api/sales',{method:'PUT',headers,body:JSON.stringify({agenda:{...current.agenda,ownerGroup:'120363000000000001@g.us'}})})).status;
+  });
+  expect(status).toBe(200);
+  await page.reload();await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await expect(page.getByLabel('Grupo de agenda (avisos para você)')).toHaveValue('120363000000000001@g.us');
+  await expect(page.getByLabel('Grupo de agenda (avisos para você)').locator('option:checked')).toHaveText('Grupo salvo');
+  await page.getByLabel('Grupo de agenda (avisos para você)').selectOption('');
+  await page.getByRole('button',{name:'Salvar vendas com IA'}).click();
+  await expect(page.locator('#sales-status')).toContainText('Vendas com IA salvas');
+  await page.reload();await page.getByRole('button',{name:'Vendas com IA'}).click();
+  await expect(page.getByLabel('Grupo de agenda (avisos para você)')).toHaveValue('');
+});
