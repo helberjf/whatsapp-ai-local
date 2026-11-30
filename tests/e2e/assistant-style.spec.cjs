@@ -23,6 +23,8 @@ test('conta pessoal: tom pessoal e jeito de escrever ficam salvos',async({page,d
   await page.goto(demo.base);await expect(page.locator('#chat-list .chat-item').first()).toBeVisible();
   await page.locator('#nav-ai').click();
   const source=page.getByLabel('De onde a IA tira as respostas?'),tone=page.getByLabel('Tom das respostas'),style=page.getByLabel('Jeito de escrever desta conta');
+  // Espera a configuração carregar: antes disso o botão Salvar ignora o clique.
+  await expect(page.getByLabel('Mensagens recentes que a IA lê')).toHaveValue('14');await expect(tone).toHaveValue('formal');
   await tone.selectOption('pessoal');
   await expect(source).toBeDisabled();await expect(page.locator('#assistant-style-hint')).toContainText('amigos e família');
   await style.fill('Chamo os amigos de "mano".');

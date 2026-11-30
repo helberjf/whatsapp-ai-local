@@ -598,7 +598,7 @@ test('opening a private chat discovers recent audio and keeps its transcript aft
 });
 test('manual AI suggestion uses both sides even after the operator sends the latest message',async({page,demo})=>{
   await openChat(page);await page.locator('#message-text').fill('Qual data você prefere?');await page.locator('#message-text').press('Enter');await expect(page.locator('#message-text')).toHaveValue('');await expect(page.locator('#send')).toBeEnabled();await page.locator('#ai-suggest').click();await expect(page.locator('#message-text')).toHaveValue(/Studio Headphones/);
-  const turns=demo.aiCalls.at(-1).messages;expect(turns.some(turn=>turn.role==='assistant' && turn.content.includes('Qual data você prefere?'))).toBe(true);expect(turns.some(turn=>turn.role==='user' && turn.content.includes('Maneiro'))).toBe(true);expect(turns[0].content).toContain('histórico recente');
+  const turns=demo.aiCalls.at(-1).messages;expect(turns.some(turn=>turn.role==='assistant' && turn.content.includes('Qual data você prefere?'))).toBe(true);expect(turns.some(turn=>turn.role==='user' && turn.content.includes('Maneiro'))).toBe(true);expect(turns[0].content).toContain('responda diretamente a ela');expect(turns.at(-1).content).toMatch(/Trecho final da conversa[\s\S]*Eu: Qual data você prefere\?[\s\S]*acompanhamento/);
 });
 test('reply, reactions, edits and shared location/contact use native WhatsApp operations',async({page})=>{
   await page.locator('.chat-item').filter({hasText:'Sam Rivera'}).click();await expect(page.locator('#conversation-content')).toBeVisible();
