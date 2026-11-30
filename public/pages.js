@@ -626,25 +626,32 @@
     base:'A IA lê as últimas mensagens da conversa e consulta a Base de Conhecimento e o catálogo para dados do negócio.',
     conversation:'A IA lê só as últimas mensagens da conversa, sem consultar a base nem o catálogo. O que não foi dito na conversa ela passa para um atendente, em vez de inventar.'
   };
-  const TONE_HINT={formal:'Cordial e objetiva, como um atendimento profissional.',natural:'Como uma pessoa no WhatsApp: frases curtas, sem “Prezado” nem cara de robô, no máximo um emoji.'};
-  function renderStyleHint() {$('assistant-style-hint').textContent=SOURCE_HINT[$('assistant-source').value]+' '+TONE_HINT[$('assistant-tone').value];}
+  const TONE_HINT={formal:'Suporte profissional: educado, claro, sem gírias nem emojis.',natural:'Como uma pessoa no WhatsApp: frases curtas, sem “Prezado” nem cara de robô, no máximo um emoji.',pessoal:'Conta pessoal: a IA escreve como você falando com amigos e família, em primeira pessoa. Não usa catálogo, base nem as regras da empresa.'};
+  function renderStyleHint() {
+    const personal=$('assistant-tone').value==='pessoal';
+    $('assistant-source').disabled=personal;
+    $('assistant-style-hint').textContent=(personal?'':SOURCE_HINT[$('assistant-source').value]+' ')+TONE_HINT[$('assistant-tone').value];
+  }
   function buildStyleControls() {
     const anchor=$('assistant-summary');if(!anchor?.parentNode) return;
     const box=el('div','assistant-audience-controls assistant-style-controls'),options=(id,items)=>{const select=el('select');select.id=id;for(const [value,text] of items) {const option=el('option','',text);option.value=value;select.append(option);}select.addEventListener('change',renderStyleHint);return select;};
     const source=el('label','field','De onde a IA tira as respostas?'),tone=el('label','field','Tom das respostas'),history=el('label','field','Mensagens recentes que a IA lê');
     source.append(options('assistant-source',[['base','Base de conhecimento + conversa'],['conversation','Só a conversa, sem consultar a base']]));
-    tone.append(options('assistant-tone',[['formal','Profissional'],['natural','Natural, sem formalidade']]));
+    tone.append(options('assistant-tone',[['formal','Profissional (suporte)'],['natural','Natural, sem formalidade'],['pessoal','Pessoal (amigos e família)']]));
     const count=el('input');count.id='assistant-history';count.type='number';count.min=2;count.max=30;count.step=1;count.value=14;history.append(count);
+    // Jeito de escrever: instruções livres desta conta (apelidos, assinatura, expressões, o que evitar).
+    const style=el('label','field','Jeito de escrever desta conta (opcional)'),styleText=el('textarea');styleText.id='assistant-style-text';styleText.rows=3;styleText.maxLength=1500;
+    styleText.placeholder='Ex.: Chamo os amigos de "mano", uso "kkk" e não uso emoji. / Ex.: Assine como "Equipe de Suporte" e trate todos por "você".';styleText.setAttribute('aria-label','Jeito de escrever desta conta');style.append(styleText);
     const hint=el('p','muted');hint.id='assistant-style-hint';
     const save=textButton('Salvar jeito de responder','button secondary',async()=>{
       if(!assistant || save.disabled) return;
       save.disabled=true;$('assistant-style-status').textContent='Salvando…';
-      try {assistant=await api('/assistant','PUT',{source:$('assistant-source').value,tone:$('assistant-tone').value,history:Number($('assistant-history').value)});renderAssistant();$('assistant-style-status').textContent='Salvo. Vale para as próximas respostas e sugestões.';}
+      try {assistant=await api('/assistant','PUT',{source:$('assistant-source').value,tone:$('assistant-tone').value,history:Number($('assistant-history').value),style:$('assistant-style-text').value});renderAssistant();$('assistant-style-status').textContent='Salvo para esta conta. Vale para as próximas respostas e sugestões.';}
       catch(error) {$('assistant-style-status').textContent=error.message;}
       finally {save.disabled=false;}
     });save.id='assistant-style-save';
     const status=el('p','form-status');status.id='assistant-style-status';status.setAttribute('role','status');
-    box.append(source,history,tone,hint,save,status);anchor.parentNode.insertBefore(box,anchor);renderStyleHint();
+    box.append(source,history,tone,style,hint,save,status);anchor.parentNode.insertBefore(box,anchor);renderStyleHint();
   }
   buildStyleControls();
   async function refreshAssistant() {assistant=await api('/assistant');rulesDraft=assistant.rules.map(rule=>({...rule}));renderAssistant();}
@@ -666,7 +673,7 @@
     if(!assistant) return;
     $('assistant-enabled').checked=assistant.enabled;
     if(audienceSelect) {audienceSelect.value=assistant.audience || 'classified';if(modeSelect) modeSelect.value=assistant.defaultMode || 'auto';renderAudienceHint();}
-    if($('assistant-source')) {$('assistant-source').value=assistant.source || 'base';$('assistant-tone').value=assistant.tone || 'formal';$('assistant-history').value=assistant.history || 14;renderStyleHint();}
+    if($('assistant-source')) {$('assistant-source').value=assistant.source || 'base';$('assistant-tone').value=assistant.tone || 'formal';$('assistant-history').value=assistant.history || 14;$('assistant-style-text').value=assistant.style || '';renderStyleHint();}
     $('assistant-summary').textContent=`Público: ${AUDIENCE_LABEL[assistant.audience || 'classified']}${assistant.defaultMode==='draft'?' · só rascunho, nada é enviado sozinho':''}. Contatos em rascunho: ${assistant.counts.draft} · classificados em automático: ${assistant.counts.auto}.`+(assistant.ai?'':' Configure a IA acima para usar.')+(assistant.load?.conversations?` Agora: ${assistant.load.conversations} conversa(s) em atendimento pela IA, ${assistant.load.ai.waiting} aguardando vaga.`:'')+(assistant.counts.unanswered?` ${assistant.counts.unanswered} conversa(s) com a etiqueta “Sem resposta”.`:'');
     const names=new Map(C.chats().map(chat=>[chat.jid,chat.name])),fragment=document.createDocumentFragment();
     for(const entry of assistant.log) {
@@ -729,7 +736,7 @@
     try {
       const result=await api('/assistant/draft','POST',{jid:selected.jid,...(avoid.length?{avoid}:{})},180000),current=C.contextSnapshot?.();
       if(C.selected()?.jid!==selected.jid || $('message-text').value!==originalText || (snapshot && current && (current.selection!==snapshot.selection || current.revision!==snapshot.revision || current.lastMessageId!==snapshot.lastMessageId)) || (result.contextLastId && current?.lastTextId && result.contextLastId!==current.lastTextId)) {notice('A conversa ou o rascunho mudou. Clique em Sugerir com IA para gerar uma sugestão atualizada.');return;}
-      if(result.handoff) {notice('A IA sugere chamar um atendente: não há resposta segura na base.');return;}
+      if(result.handoff) {notice(result.guard?'Sugestão retida: '+result.guard+'. Escreva a resposta ou peça outra.':'A IA não encontrou uma resposta segura. Escreva a resposta ou peça outra.');return;}
       if(!result.text) {notice('A IA não gerou uma resposta.');return;}
       // Se o contexto mudou (nova mensagem do cliente), as sugestões descartadas deixam de valer.
       if(state && state.lastId!==result.contextLastId) suggestions.delete(selected.jid);

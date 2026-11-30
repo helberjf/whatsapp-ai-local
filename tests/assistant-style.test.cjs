@@ -56,9 +56,39 @@ test('tom natural entra no prompt nos dois modos, sem tirar os limites de conte�
   for(const suggestion of [false,true]) assert.match(core.buildSystem({rules,source:'conversation',tone:'natural',suggestion}),/Seja breve[\s\S]*$/,'As regras da empresa continuam valendo.');
 });
 
+test('sugestão destaca a última mensagem recebida como o que deve ser respondido',async t=>{
+  const f=await fixture(t);await f.draft();
+  const asked=f.calls[0].messages.at(-1);
+  assert.equal(asked.role,'user');assert.match(asked.content,/^Pedido do atendente:/);
+  // A última mensagem (10) foi enviada por mim; a última recebida é a 9.
+  assert.match(asked.content,/Trecho final da conversa[\s\S]*Cliente: Mensagem 9\nEu: Mensagem 10\n/);
+  assert.match(asked.content,/última mensagem recebida do cliente foi:\n«Mensagem 9»\nDepois dela eu já enviei:\n«Mensagem 10»\n[\s\S]*acompanhamento/);
+  assert.match(f.calls[0].system,/responda diretamente a ela/);
+  assert.doesNotMatch(f.calls[0].system,/\[\[HUMANO\]\]/,'Na sugestão quem envia é uma pessoa: a IA não devolve pedido de atendente.');
+});
+
+test('tom pessoal: escreve como o dono da conta, sem base, catálogo, regras da empresa nem trava de dados',async t=>{
+  const f=await fixture(t);
+  const saved=(await f.call('PUT','/api/assistant',{tone:'pessoal',style:'  Chamo todo mundo de "mano".  '})).body;
+  assert.deepEqual([saved.tone,saved.style],['pessoal','Chamo todo mundo de "mano".']);
+  const response=await f.draft();
+  assert.equal(response.body.handoff,false);
+  assert.deepEqual([f.searches.length,f.catalogReads()],[0,0]);
+  const system=f.calls[0].system;
+  assert.match(system,/conta pessoal, em primeira pessoa/);assert.match(system,/Jeito de escrever desta conta[\s\S]*"mano"/);
+  assert.doesNotMatch(system,/<catalogo>|Regras de atendimento da empresa|assistente de atendimento/);
+  assert.match(f.calls[0].messages.at(-1).content,/recebida do contato/);
+});
+
+test('jeito de escrever entra também no tom profissional',async t=>{
+  const f=await fixture(t);
+  await f.call('PUT','/api/assistant',{style:'Assine como Equipe de Suporte.'});await f.draft();
+  assert.match(f.calls[0].system,/Tom profissional de suporte[\s\S]*Assine como Equipe de Suporte/);
+});
+
 test('valores inválidos são recusados e não mudam a configuração',async t=>{
   const f=await fixture(t);
-  for(const input of [{source:'internet'},{tone:'gírias'},{history:1},{history:31},{history:'10'}]) assert.equal((await f.call('PUT','/api/assistant',input).catch(error=>({status:error.status}))).status,422,JSON.stringify(input));
+  for(const input of [{source:'internet'},{tone:'gírias'},{history:1},{history:31},{history:'10'},{style:5},{style:'x'.repeat(1501)}]) assert.equal((await f.call('PUT','/api/assistant',input).catch(error=>({status:error.status}))).status,422,JSON.stringify(input));
   const view=(await f.call('GET','/api/assistant')).body;
   assert.deepEqual([view.source,view.history,view.tone],['base',14,'formal']);
 });

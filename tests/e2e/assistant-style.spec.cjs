@@ -12,9 +12,22 @@ test('escolhe responder só pela conversa, com tom natural, e a escolha fica sal
   await expect(page.locator('#assistant-style-hint')).toContainText('sem consultar a base');
   await expect(page.locator('#assistant-style-hint')).toContainText('sem “Prezado”');
   await page.getByRole('button',{name:'Salvar jeito de responder'}).click();
-  await expect(page.locator('#assistant-style-status')).toHaveText('Salvo. Vale para as próximas respostas e sugestões.');
+  await expect(page.locator('#assistant-style-status')).toHaveText('Salvo para esta conta. Vale para as próximas respostas e sugestões.');
   await page.reload();await page.locator('#nav-ai').click();
   await expect(source).toHaveValue('conversation');await expect(tone).toHaveValue('natural');await expect(history).toHaveValue('6');
   await history.fill('50');await page.getByRole('button',{name:'Salvar jeito de responder'}).click();
   await expect(page.locator('#assistant-style-status')).toHaveText('A IA pode ler de 2 a 30 mensagens recentes.');
+});
+
+test('conta pessoal: tom pessoal e jeito de escrever ficam salvos',async({page,demo})=>{
+  await page.goto(demo.base);await expect(page.locator('#chat-list .chat-item').first()).toBeVisible();
+  await page.locator('#nav-ai').click();
+  const source=page.getByLabel('De onde a IA tira as respostas?'),tone=page.getByLabel('Tom das respostas'),style=page.getByLabel('Jeito de escrever desta conta');
+  await tone.selectOption('pessoal');
+  await expect(source).toBeDisabled();await expect(page.locator('#assistant-style-hint')).toContainText('amigos e família');
+  await style.fill('Chamo os amigos de "mano".');
+  await page.getByRole('button',{name:'Salvar jeito de responder'}).click();
+  await expect(page.locator('#assistant-style-status')).toHaveText('Salvo para esta conta. Vale para as próximas respostas e sugestões.');
+  await page.reload();await page.locator('#nav-ai').click();
+  await expect(tone).toHaveValue('pessoal');await expect(style).toHaveValue('Chamo os amigos de "mano".');
 });
