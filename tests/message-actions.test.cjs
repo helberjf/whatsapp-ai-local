@@ -250,3 +250,23 @@ test('Baileys patch keeps requesting offline batches until the server reports th
   assert.equal(requests.length,beforeClose);
   assert.equal(timers.size,0);
 });
+test('metadados completos de grupos vão direto ao cache, sem uma consulta ao WhatsApp por grupo',async()=>{
+  const {patchGroupsUpdate}=require('../infra/evolution-extensions.cjs'),{runInNewContext}=require('node:vm');
+  const anchor='"groups.update":e=>{this.sendDataWebhook("groups.update",e),e.forEach(t=>{(0,R.isJidGroup)(t.id)&&this.updateGroupMetadataCache(t.id)})}';
+  assert.throws(()=>patchGroupsUpdate('sem âncora'),/anchor/);
+  const patched=patchGroupsUpdate('handlers=(function(){return {'+anchor+'}}).call(service)');
+  const cached=new Map(),queried=[],webhooks=[];
+  const context={zn:{set:async(id,value)=>{cached.set(id,value);}},R:{isJidGroup:jid=>jid.endsWith('@g.us')}};
+  const service={
+    sendDataWebhook:(name,data)=>webhooks.push(name),updateGroupMetadataCache:id=>queried.push(id),
+    configService:{get:()=>({REDIS:{ENABLED:true,URI:'redis://x'}})},logger:{error(){}}
+  };
+  context.service=service;runInNewContext(patched,context);
+  const full=[{id:'1@g.us',subject:'A',participants:[]},{id:'2@g.us',subject:'B',participants:[{id:'x'}]}];
+  context.handlers['groups.update']([...full,{id:'3@g.us',subject:'Só o nome'},{id:'9@s.whatsapp.net',participants:[]}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual([...cached.keys()],['1@g.us','2@g.us']);
+  assert.equal(cached.get('2@g.us').data,full[1]);
+  assert.deepEqual(queried,['3@g.us'],'Atualização parcial ainda consulta só aquele grupo.');
+  assert.deepEqual(webhooks,['groups.update']);
+});

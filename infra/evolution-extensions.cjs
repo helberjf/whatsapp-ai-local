@@ -421,6 +421,16 @@ function createExtension(storage={},archiveStorage={},runtime={}) {
   };}
   return {expirationFor,capabilityHandler,ephemeralHandler,archivedHandler,archiveSnapshotHandler,archiveSnapshot,groupsHandler,groupCreateHandler,listsHandler,pinHandler,observe,rememberArchive,rememberPin,viewOnceHandler,historyRecoveryHandler};
 }
+// groupFetchAllParticipating (usado por localGroups a cada 5 min) emite groups.update com os metadados completos de
+// todos os grupos. A Evolution descartava esses dados e consultava cada grupo de novo (113 groupMetadata de uma vez):
+// o WhatsApp respondia rate-overlimit e atrasava a entrega de mensagens. Com a lista de participantes em mãos, grava direto
+// no cache; atualizações parciais (ex.: mudança de nome) continuam consultando só aquele grupo.
+const GROUPS_UPDATE_ANCHOR='"groups.update":e=>{this.sendDataWebhook("groups.update",e),e.forEach(t=>{(0,R.isJidGroup)(t.id)&&this.updateGroupMetadataCache(t.id)})}';
+const GROUPS_UPDATE_PATCH='"groups.update":e=>{this.sendDataWebhook("groups.update",e),e.forEach(t=>{if(!(0,R.isJidGroup)(t.id))return;if(!Array.isArray(t.participants))return void this.updateGroupMetadataCache(t.id);let o=this.configService.get("CACHE");(o?.REDIS?.ENABLED&&o?.REDIS?.URI!==""||o?.LOCAL?.ENABLED)&&Promise.resolve(zn.set(t.id,{timestamp:Date.now(),data:t})).catch(n=>this.logger.error(n))})}';
+function patchGroupsUpdate(source) {
+  if(source.split(GROUPS_UPDATE_ANCHOR).length!==2) throw new Error('Evolution groups.update anchor must occur exactly once.');
+  return source.replace(GROUPS_UPDATE_ANCHOR,GROUPS_UPDATE_PATCH);
+}
 function patchBundle(source,version) {
   if(version!=='2.3.7') throw new Error('Unsupported Evolution version; expected 2.3.7.');
   if(crypto.createHash('sha256').update(source).digest('hex')!==MAIN_SHA256) throw new Error('Evolution bundle hash mismatch; refusing to patch unknown code.');
@@ -437,7 +447,7 @@ function patchBundle(source,version) {
   const patched=source.replace(route,`.get(this.routerPath("localCapabilities"),...e,${extension}.capabilityHandler(Y)).get(this.routerPath("localArchived"),...e,${extension}.archivedHandler(Y)).get(this.routerPath("localGroups"),...e,${extension}.groupsHandler(Y)).post(this.routerPath("localGroupCreate"),...e,${extension}.groupCreateHandler(Y)).get(this.routerPath("localLists"),...e,${extension}.listsHandler(Y)).post(this.routerPath("localArchivedSnapshot"),...e,${extension}.archiveSnapshotHandler(Y)).post(this.routerPath("localPin"),...e,${extension}.pinHandler(Y)).post(this.routerPath("localHistoryRecovery"),...e,${extension}.historyRecoveryHandler(Y)).post(this.routerPath("updateEphemeral"),...e,${extension}.ephemeralHandler(Y)).post(this.routerPath("sendViewOnce"),...e,${extension}.viewOnceHandler(Y))`+route).replace(send,`l=await this.sendMessage(r,t,u,a,c,null,${extension}.expirationFor(this,r),m)`).replace(events,`eventHandler(){${extension}.observe(this);this.client.ev.process(`).replace(media,`if(${extension}.isViewOnce(n))throw"Mídia de visualização única";`+media)
     .replace('console.log("received on-demand history sync, messages=",e)','console.log("received on-demand history sync, count=",e.length)');
   // Um erro ao gravar uma mensagem não pode descartar as seguintes no mesmo lote do WhatsApp.
-  const withHistoryStatus=patched.replaceAll(historyStatus,'source:!0,contextInfo:!0,status:!0,MessageUpdate:{select:{status:!0}}')
+  const withHistoryStatus=patchGroupsUpdate(patched).replaceAll(historyStatus,'source:!0,contextInfo:!0,status:!0,MessageUpdate:{select:{status:!0}}')
     .replace(upsertStart,'"messages.upsert":async({messages:e,type:t,requestId:o},i)=>{for(let n of e){try{')
     .replace(upsertEnd,'update:d,create:d})}}catch(n){this.logger.error(n)}}},"messages.update":async(e,t)=>');
   new vm.Script(withHistoryStatus,{filename:'evolution-patched-main.js'});
@@ -502,7 +512,7 @@ function patchBaileysSocket(source,version) {
   return patched;
 }
 const extension=createExtension();
-module.exports={...extension,createExtension,patchBundle,patchBaileysSocket,isViewOnce};
+module.exports={...extension,createExtension,patchBundle,patchBaileysSocket,patchGroupsUpdate,isViewOnce};
 if(require.main===module) {
   if(process.argv[2]!=='--patch') throw new Error('Use --patch during the image build.');
   const version=JSON.parse(fs.readFileSync('/evolution/package.json','utf8')).version;
