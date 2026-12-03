@@ -1,5 +1,5 @@
 // Abre a central: Docker, banco e servidor. Usado por "Iniciar WhatsApp Central.cmd" e `npm start`.
-const {runScript}=require('./launcher.cjs');
+const {startCentral}=require('./start-central.cjs');
 const {spawnSync}=require('node:child_process');
 const {setTimeout:delay}=require('node:timers/promises');
 const fs=require('node:fs/promises');
@@ -44,7 +44,7 @@ async function canReuseCentral(connector,request=fetch) {
 
 async function startVerified({start,ready=isCentralReady,wait=delay,log=console.log,logError=console.error}) {
   for(let attempt=0;attempt<2;attempt++) {
-    const code=start();
+    const code=await start();
     if(code!==0) return code;
     // O processo pode sair com código zero enquanto a central ainda está sem porta aberta.
     for(let probe=0;probe<5;probe++) {
@@ -68,7 +68,8 @@ async function openCentral(args) {
   }
   await ensureDocker();
   const scriptArgs=args.filter(arg=>arg!=='-ReuseReady');
-  return startVerified({start:()=>runScript('start-central.ps1',scriptArgs)});
+  const noBrowser=scriptArgs.some(arg=>arg.toLowerCase()==='-nobrowser');
+  return startVerified({start:()=>startCentral({noBrowser})});
 }
 
 module.exports={ensureDocker,canReuseCentral,startVerified};

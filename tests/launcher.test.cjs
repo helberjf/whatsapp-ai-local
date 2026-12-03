@@ -4,7 +4,6 @@ const path=require('node:path');
 const fs=require('node:fs');
 const {EventEmitter}=require('node:events');
 const {spawnSync}=require('node:child_process');
-const {runScript}=require('../scripts/launcher.cjs');
 const {ensureDocker}=require('../scripts/open-central.cjs');
 
 test('o atalho reutiliza a central somente com a versão atual e o conector disponível',async()=>{
@@ -59,51 +58,6 @@ test('uma falha explícita é preservada e a saída prematura repetida vira erro
   }
 });
 const {classifyLine,runVisualLauncher}=require('../scripts/launcher-ui.cjs');
-
-// Dependências simuladas: nenhum PowerShell nem git de verdade é executado.
-function deps({present=true,status=0,error=null,gitFails=false}={}) {
-  const calls={written:[],removed:[],spawned:[],logged:[]};
-  return {calls,deps:{
-    folder:'C:/central/scripts',exists:()=>present,
-    gitShow:name=>{if(gitFails) throw new Error('fatal: path not in HEAD');return Buffer.from('\uFEFFWrite-Output "'+name+'"\r\n');},
-    write:(file,text)=>calls.written.push({file,text}),remove:file=>calls.removed.push(file),
-    spawn:(file,args)=>{calls.spawned.push({file,args});return error?{error}:{status};},log:text=>calls.logged.push(text)
-  }};
-}
-
-test('script presente roda direto, com os argumentos, e devolve o código de saída',()=>{
-  const {deps:d,calls}=deps({status:3});
-  assert.equal(runScript('stop.ps1',['-NoBrowser'],d),3);
-  assert.deepEqual(calls.spawned,[{file:path.join('C:/central/scripts','stop.ps1'),args:['-NoBrowser']}]);
-  assert.deepEqual([calls.written.length,calls.removed.length],[0,0]);
-});
-
-test('script apagado da cópia local vem do commit, roda na mesma pasta e a cópia temporária é removida',()=>{
-  const {deps:d,calls}=deps({present:false});
-  assert.equal(runScript('stop.ps1',[],d),0);
-  const [written]=calls.written;
-  assert.equal(path.dirname(written.file),path.normalize('C:/central/scripts'),'Na mesma pasta: o script acha os dados pela própria pasta.');
-  assert.match(path.basename(written.file),/^\.stop-[0-9a-f-]{36}\.ps1$/);
-  assert.equal(written.text,'\uFEFFWrite-Output "stop.ps1"\r\n','Uma única marca de início, para o PowerShell ler os acentos.');
-  assert.equal(calls.spawned[0].file,written.file);assert.deepEqual(calls.removed,[written.file]);
-});
-
-test('cópia temporária presa pelo Windows (EPERM) não transforma um início bem-sucedido em falha',()=>{
-  const {deps:d,calls}=deps({present:false});
-  d.remove=()=>{throw Object.assign(new Error('EPERM: operation not permitted, unlink'),{code:'EPERM'});};
-  assert.equal(runScript('start-central.ps1',[],d),0);
-  assert.match(calls.logged[0],/Aviso: cópia temporária não removida \(EPERM\)/);
-});
-
-test('falha do PowerShell ou do commit vira código 1 com mensagem, e a cópia temporária não fica para trás',()=>{
-  const spawnFailure=deps({present:false,error:new Error('powershell.exe não encontrado')});
-  assert.equal(runScript('start-central.ps1',[],spawnFailure.deps),1);
-  assert.match(spawnFailure.calls.logged[0],/start-central\.ps1: powershell\.exe não encontrado/);
-  assert.equal(spawnFailure.calls.removed.length,1);
-  const missing=deps({present:false,gitFails:true});
-  assert.equal(runScript('stop.ps1',[],missing.deps),1);assert.equal(missing.calls.spawned.length,0);
-  assert.match(missing.calls.logged[0],/path not in HEAD/);
-});
 
 test('atalhos de iniciar e parar usam fim de linha do Windows e chamam os scripts certos',()=>{
   const root=path.join(__dirname,'..');
@@ -174,16 +128,6 @@ test('iniciador PowerShell antigo usa o launcher resiliente quando o script prin
   assert.doesNotMatch(legacy,/Join-Path \$PSScriptRoot 'start-central\.ps1'/);
 });
 
-test('iniciador abre uma URL nova para não reutilizar a aba antiga em cache',()=>{
-  let start;
-  assert.equal(runScript('start-central.ps1',[],{spawn:file=>{start=fs.readFileSync(file,'utf8');return {status:0};}}),0);
-  assert.match(start,/\$launchNonce=\[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)/);
-  assert.match(start,/\$launchUrl=\$centralUrl\+'\?iniciar='\+\$launchNonce/);
-  assert.match(start,/Start-Process \$launchUrl/);
-  assert.match(start,/Start-Process \(\$launchUrl\+'\&conectar=1'\)/);
-  assert.doesNotMatch(start,/Start-Process \$centralUrl/);
-});
-
 test('carregamento visual traduz somente marcos estáveis do iniciador',()=>{
   assert.deepEqual(classifyLine('Configuração local pronta. Segredos preservados.'),{step:2,status:'Iniciando serviços...'});
   assert.deepEqual(classifyLine('Preparando WhatsApp, banco e sessão persistente…'),{step:3,status:'Iniciando banco e conector...'});
@@ -191,31 +135,6 @@ test('carregamento visual traduz somente marcos estáveis do iniciador',()=>{
   assert.deepEqual(classifyLine('Central ja iniciada. Reutilizando a sessao.'),{step:4,status:'Central pronta.',done:true});
   assert.deepEqual(classifyLine('Whats AI pronto: http://127.0.0.1:8766/'),{step:4,status:'Central pronta.',done:true});
   assert.equal(classifyLine('uma linha técnica qualquer'),null);
-});
-
-test('o servidor da central é iniciado fora da árvore de processos do atalho',()=>{
-  let start;
-  assert.equal(runScript('start-central.ps1',[],{spawn:file=>{start=fs.readFileSync(file,'utf8');return {status:0};}}),0);
-  assert.match(start,/Invoke-CimMethod -ClassName Win32_Process -MethodName Create/);
-  assert.match(start,/run-central-server\.ps1/);
-  assert.doesNotMatch(start,/Start-Process -FilePath \$nodePath/);
-});
-
-test('a recuperação do iniciador usa a versão mais nova quando a main está à frente',()=>{
-  const {readScriptFromGit}=require('../scripts/launcher.cjs');
-  for(const isAncestor of [true,false]) {
-    const calls=[];
-    const git=(args)=>{
-      calls.push(args);
-      if(args[0]==='merge-base' && !isAncestor) throw Object.assign(Error('diverged'),{status:1});
-      return Buffer.from('script');
-    };
-    assert.equal(readScriptFromGit('start-central.ps1',git).toString(),'script');
-    assert.deepEqual(calls,[
-      ['merge-base','--is-ancestor','HEAD','refs/heads/main'],
-      ['show',(isAncestor?'refs/heads/main':'HEAD')+':scripts/start-central.ps1']
-    ]);
-  }
 });
 
 test('a conferência aguarda a central sair da inicialização',async()=>{
@@ -340,4 +259,33 @@ test('XAML da abertura visual carrega no Windows',()=>{
   const script=path.join(__dirname,'..','scripts','start-ui.ps1');
   const result=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',script,'-ValidateOnly'],{encoding:'utf8',windowsHide:true});
   assert.equal(result.status,0,result.stderr || result.stdout);
+});
+
+test('nenhum script PowerShell fica no caminho de iniciar e parar a central',()=>{
+  const root=path.join(__dirname,'..');
+  // O Avast (IDP.Generic) colocava start-central.ps1, stop.ps1 e as cópias temporárias em quarentena no meio do início.
+  for(const removed of ['start-central.ps1','run-central-server.ps1','stop.ps1','launcher.cjs']) {
+    assert.equal(fs.existsSync(path.join(root,'scripts',removed)),false,removed+' deve continuar removido');
+  }
+  for(const file of ['open-central.cjs','stop-central.cjs','start-central.cjs']) {
+    const source=fs.readFileSync(path.join(root,'scripts',file),'utf8').replace(/\/\/.*$/gm,'');
+    assert.doesNotMatch(source,/start-central\.ps1|stop\.ps1|run-central-server|Win32_Process/);
+  }
+  const start=fs.readFileSync(path.join(root,'scripts','start-central.cjs'),'utf8');
+  assert.match(start,/windows-ca\.ps1/,'A cadeia HTTPS continua sendo atualizada, mas de forma opcional.');
+  assert.match(start,/detached:true/,'O servidor segue aberto depois que o atalho termina.');
+  assert.match(start,/\?iniciar='\+nonce/,'URL nova a cada abertura para não reutilizar a aba em cache.');
+});
+
+test('trava de início espera outro início ativo e ignora trava de processo encerrado',async()=>{
+  const {acquireLock}=require('../scripts/start-central.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'whatsai-lock-'));
+  try {
+    fs.writeFileSync(path.join(dir,'start.lock'),'999999999');
+    const release=await acquireLock(dir,{wait:async()=>{}});
+    assert.equal(fs.readFileSync(path.join(dir,'start.lock'),'utf8'),String(process.pid));
+    await assert.rejects(acquireLock(dir,{wait:async()=>{},timeoutMs:0}),/Outra inicialização/);
+    release();
+    assert.equal(fs.existsSync(path.join(dir,'start.lock')),false);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });

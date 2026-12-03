@@ -99,7 +99,7 @@ Other entry points:
 | `Ativar inicio com Windows.cmd` | Opt into starting the services at Windows sign-in. |
 | `Desativar inicio com Windows.cmd` | Remove that sign-in shortcut. |
 
-The desktop shortcut uses `scripts/open-central-ui.vbs` and `scripts/start-ui.ps1` to keep consoles hidden, while the visual adapter records startup details in `data/launcher.log`. `Iniciar WhatsApp Central.cmd` and `Parar WhatsApp Central.cmd` remain the textual diagnostic launchers; they run `scripts/start-central.ps1` and `scripts/stop.ps1`. If either PowerShell script is missing from the local copy, they run the version from the last commit under a temporary name in `scripts/` and remove it afterwards.
+The desktop shortcut runs `scripts/launcher-ui.cjs`, which records startup details in `data/launcher.log`. `Iniciar WhatsApp Central.cmd` and `Parar WhatsApp Central.cmd` remain the textual diagnostic launchers; they run `scripts/open-central.cjs` and `scripts/stop-central.cjs`. Starting and stopping happen in Node (`scripts/start-central.cjs`), not PowerShell: Avast's behavior shield (IDP.Generic) quarantined the former `start-central.ps1` and `stop.ps1` mid-start. `scripts/windows-ca.ps1` still refreshes the HTTPS chain, but it is optional — if it is blocked, the certificate saved in `data/certs` is reused.
 
 If the launcher reports that Docker did not start, open Docker Desktop and read its error. If the error mentions `docker-secrets-engine\engine.sock`, a socket left by an interrupted shutdown is blocking it: quit Docker Desktop, delete `%LOCALAPPDATA%\docker-secrets-engine\engine.sock` (restart Windows first if it cannot be deleted) and start again.
 
