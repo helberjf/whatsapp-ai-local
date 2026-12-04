@@ -2,6 +2,7 @@
   "name": "whatsapp-central",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Whats AI: personal local WhatsApp workspace with AI, CRM and QR pairing",
   "scripts": {
     "start": "node scripts/open-central.cjs",
